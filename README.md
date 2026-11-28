@@ -1,6 +1,7 @@
-# Personal Agent Skills
+# Agent Skills
 
-A curated, portable collection of reusable skills for AI coding agents (Antigravity, Codex CLI, Claude Code, and other Agent Skills-compatible tools).
+A curated, portable collection of open-source Agent Skills following the
+[Agent Skills](https://agentskills.io/specification) format.
 
 ## Directory Structure
 
@@ -12,37 +13,40 @@ A curated, portable collection of reusable skills for AI coding agents (Antigrav
     └── <skill-name>/
         ├── SKILL.md
         ├── scripts/    # Optional deterministic helpers
-        ├── references/ # Optional deep documentation
+        ├── references/ # Optional deep documentation & host adapters
         └── tests/      # Optional offline regression tests
 ```
 
-## Installed Skills
+## Available Skills
 
-*(No skills added yet. Add skills under `skills/<skill-name>/` and list them here.)*
-
-| Skill | Purpose | Platforms |
-| :--- | :--- | :--- |
-| — | — | — |
+| Skill | Purpose | Platforms | Verification Status |
+| :--- | :--- | :--- | :--- |
+| [codex-bridge](./skills/codex-bridge/SKILL.md) | On-demand bidirectional multi-turn collaboration with local Codex CLI (`exec` / `exec resume` + lock-safe `queue` fallback) | Windows, macOS, Linux | **Verified**: Windows + Antigravity (offline tests + live CLI smoke). **Adapted to spec (unverified on host)**: macOS/Linux, Claude Code, Cursor, Pi. |
 
 ## Usage & Installation
 
-Each folder under `skills/` is self-contained with zero machine-specific paths. You can install a skill globally or per-project by copying or symlinking it.
+Each folder under `skills/` is self-contained with zero machine-specific paths.
+Install a skill by copying or symlinking `skills/<skill-name>` into your host's
+skill directory:
 
-### Antigravity (Global)
+| Host | User-Level (Global) Directory | Project-Level Directory | Notes |
+| :--- | :--- | :--- | :--- |
+| **Antigravity (AGY)** | `~/.gemini/config/skills/<skill-name>` | `.agents/skills/<skill-name>` | Verified end-to-end on Windows. |
+| **Claude Code** | `~/.claude/skills/<skill-name>` | `.claude/skills/<skill-name>` | Use Claude's native `.claude/skills/` paths (do not assume `.agents/skills/`). |
+| **Cursor** | `~/.cursor/skills/<skill-name>` or `~/.agents/skills/<skill-name>` | `.cursor/skills/<skill-name>` or `.agents/skills/<skill-name>` | Local user-level skills do not automatically sync to Cursor Cloud Agents. |
+| **Pi (`pi-coding-agent`)** | `~/.pi/agent/skills/<skill-name>` | `.agents/skills/<skill-name>` (or `.pi/skills/<skill-name>`) | Follows Agent Skills open spec; unverified on live host. |
 
-- **Windows (PowerShell)**:
+### Quick Symlink Examples
+
+- **Windows (PowerShell — Directory Junction, no admin required)**:
   ```powershell
-  New-Item -ItemType SymbolicLink -Path "$env:USERPROFILE\.gemini\config\skills\<skill-name>" -Target "<REPO_DIR>\skills\<skill-name>"
+  New-Item -ItemType Junction -Path "<HOST_SKILLS_DIR>\<skill-name>" -Target "<REPO_DIR>\skills\<skill-name>"
   ```
 - **macOS / Linux**:
   ```sh
-  ln -s "<REPO_DIR>/skills/<skill-name>" "$HOME/.gemini/config/skills/<skill-name>"
+  ln -s "<REPO_DIR>/skills/<skill-name>" "<HOST_SKILLS_DIR>/<skill-name>"
   ```
-
-### Project-Local (Shared via VCS)
-
-Copy or link into `.agents/skills/<skill-name>` at your project root.
 
 ## Contributing / Adding a Skill
 
-See [AGENTS.md](./AGENTS.md) for directory layout, portability checks (zero hardcoded user paths), progressive disclosure guidelines, and testing expectations.
+See [AGENTS.md](./AGENTS.md) for directory layout, portability checks (zero hardcoded user paths), progressive disclosure guidelines, POSIX executable bits, and testing expectations.

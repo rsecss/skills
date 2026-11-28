@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+set -eu
+case "$0" in
+  */*) SCRIPT_DIR=${0%/*} ;;
+  *) SCRIPT_DIR=. ;;
+esac
+SCRIPT_DIR=$(CDPATH= cd "${SCRIPT_DIR:-/}" && pwd)
+export PYTHONUTF8=1
+export PYTHONIOENCODING=utf-8
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$SCRIPT_DIR/scripts/codex_bridge.py" "$@"
+fi
+exec python "$SCRIPT_DIR/scripts/codex_bridge.py" "$@"
