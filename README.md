@@ -50,3 +50,7 @@ skill directory:
 ## Contributing / Adding a Skill
 
 See [AGENTS.md](./AGENTS.md) for directory layout, portability checks (zero hardcoded user paths), progressive disclosure guidelines, POSIX executable bits, and testing expectations.
+
+## License
+
+This repository is licensed under the [MIT License](./LICENSE).

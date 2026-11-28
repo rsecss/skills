@@ -5,6 +5,7 @@ description: >-
   sessions via a deterministic, cross-platform bridge script. ONLY activate when
   the user explicitly asks to interact, collaborate, review, or continue a
   session with local Codex; never load or probe Codex in ordinary sessions.
+license: MIT
 compatibility: >-
   Requires Python 3.9+, local Codex CLI (codex), and access to ~/.codex plus
   network. End-to-end verified on Windows + Antigravity; macOS/Linux and other
