@@ -1,0 +1,29 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Node
+node_modules/
+
+# Local runtime artifacts & secrets
+*.log
+*.tmp
+scratch/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
