@@ -3,10 +3,11 @@ name: agy-deep-search
 description: >-
   Tier 3 isolated, noise-filtered deep web research for Antigravity (AGY) via
   run_workflow with speed/depth tiers (quick | standard | deep): Phase 1
-  dual-track search, deterministic noise gate, Phase 2 isolated web_fetch
-  verification, optional Phase 2.5 bounded gap/conflict 2nd hop, and Phase 3
-  clean distillation into verified_facts/conflicts/gaps_and_caveats. Activate
-  only for Tier 3 per global AGENTS.md routing rules.
+  dual-track search, three-layer deterministic authority/noise gate, Phase 2
+  isolated web_fetch verification with canonical URL resolution, Phase 2.5
+  zero-cost pre-gated bounded 2nd hop, and Phase 3 Source-Registry thin
+  synthesis with deterministic confidence calibration and zero-loss fallback.
+  Activate only for Tier 3 per global AGENTS.md routing rules.
 license: MIT
 compatibility: >-
   Antigravity (AGY) only: requires AGY run_workflow runtime, built-in
@@ -23,18 +24,53 @@ dual-track lookups stay on Tier 1 / Tier 2 outside this skill). Otherwise,
 activate it when multi-angle deep web research or context-isolated verification
 is needed.
 
-All raw search snippets and full fetched web pages stay inside isolated
-workflow workers; `standard` and `deep` modes normally return a clean,
-deduplicated `brief`, while `quick` mode and Phase 3 distillation fallback
-return cleaned `tracks`/`verifications`.
+The skill checks for required worker capabilities and fails closed with fast
+short-circuiting when the AGY runtime cannot invoke `agent(type_name="self")`:
+the first missing-runtime error signals remaining queued search jobs to exit
+immediately, returns `failure_class="worker_runtime_unavailable"`, records zero
+successful search jobs, skips later phases, and recommends running from a
+coordinator context with the required worker and MCP tools. It never counts
+failed dispatches as search coverage.
+
+## Scope & Output Hygiene Boundaries
+
+### Responsibilities (Owns)
+- Context-isolated multi-angle dual-track search.
+- Deterministic three-layer source authority classification and noise filtering.
+- Primary-source full-page verification via `web_fetch` with canonical landing
+  URL resolution and clamped `verbatim_excerpts`.
+- Bounded gap/conflict follow-up and structured evidence Brief generation with
+  exact canonical URLs and objective confidence calibration.
+
+### Non-Responsibilities (Does NOT Own)
+- Long-form multi-chapter report authoring, book/document table-of-contents
+  orchestration, cross-chapter editorial coordination, or external review logs.
+  Those responsibilities belong to the main-session coordinator or an upper
+  publishing workflow.
+
+### Output Hygiene Rule (Hard Boundary)
+1. **Never leak internal workflow terminology or telemetry into reader-facing
+   answers, report prose, or headings**: do **not** mention `Phase 1/2/2.5/3`,
+   `Wave`, `Track A/B`, `agy-deep-search`, `web_fetch`, `distiller`,
+   `gaps_and_caveats`, `grok_provider_error`, `tavily_fallback`, raw SHA-256
+   digests, or `metrics/*.json` paths in reader-facing output.
+2. **Use natural domain prose for evidence boundaries**: write natural phrases
+   such as "confirmed by the official technical report", "verified in primary
+   documentation", "independent benchmarks show conflicting results", or
+   "pending primary-source confirmation". Place execution telemetry in a
+   separate appendix **only** when the user explicitly requests an audit log.
+3. **Do not pad sections with retrieval excuses**: never fill a section with
+   paragraphs explaining that a page could not be fetched; bound genuine
+   evidence limits concisely in 1–2 sentences, or let the main session decide
+   whether a targeted follow-up is warranted.
 
 ## Choose a `depth` Tier (Speed vs Depth vs Cost)
 
 | `depth` | Pipeline | Use When |
 | --- | --- | --- |
-| `"quick"` | Phase 1 dual-track search + deterministic noise gate (no `web_fetch`, no 2nd hop, no LLM distillation) | Main session is crowded and only fast, isolated multi-angle scouting is needed |
-| `"standard"` *(default)* | Phase 1 search -> noise gate -> Phase 2 primary-URL `web_fetch` (1–4 URLs) -> Phase 3 clean distillation | Routine Tier 3 research needing verified primary sources and a noise-free brief |
-| `"deep"` | `standard` + Phase 2.5 bounded gap/conflict 2nd hop (at most 2 targeted search/fetch tasks; auto-skipped if no gaps remain) -> Phase 3 distillation | High-stakes technical evaluation, deep comparison, architecture/paper research |
+| `"quick"` | Phase 1 dual-track search + three-layer deterministic authority/noise gate (no `web_fetch`, no 2nd hop, no LLM synthesis) | Main session is crowded and only fast, isolated multi-angle scouting is needed |
+| `"standard"` *(default)* | Phase 1 search -> authority/noise gate -> Phase 2 primary-URL `web_fetch` (1–4 URLs) -> Source Registry (`S1..Sn`) + Phase 3 thin synthesis | Routine Tier 3 research needing verified primary sources and a clean brief |
+| `"deep"` | Phase 1 search -> authority/noise gate -> Phase 2 primary-URL `web_fetch` (up to 6 URLs, 1 per angle) -> Phase 2.5 zero-cost pre-gate + bounded gap/conflict 2nd hop (`0..3` tasks, default `2`) -> Phase 3 thin synthesis | High-stakes technical evaluation, deep comparison, architecture/paper research |
 
 ### Explicit Tier Decision Rules
 
@@ -44,7 +80,7 @@ accuracy bar:
 - **Pick `"quick"`** when Tier 3 is triggered mainly to keep a crowded main
   session clean, and snippet-level scouting/triage is enough (no primary-page
   verification needed).
-- **Pick `"standard"`** when 1–3 angles need primary-page `web_fetch`
+- **Pick `"standard"`** when 1–4 angles need primary-page `web_fetch`
   confirmation and a clean `brief`, with low likelihood of multi-hop conflicts.
 - **Pick `"deep"`** when **any** of the following applies:
   - The user explicitly requests deep research, a comprehensive report,
@@ -95,8 +131,8 @@ Phase 2.5 (`cited_primary_urls` + bounded gap/conflict follow-up).
    - Formulate either a single `query` string (with optional `focus`), or a
      `queries` list (max `6` angles; for `depth="deep"`, apply the Horizontal
      x Vertical template above).
-   Add optional filters (`recency_days`, `include_domains`, `exclude_domains`)
-   only when needed.
+   Add optional filters (`recency_days`, `include_domains`, `exclude_domains`,
+   `strict_primary`) only when needed.
 2. Run [scripts/dual_search.py](./scripts/dual_search.py) via `run_workflow`
    (resolve `<SKILL_DIR>` from the loaded `SKILL.md` path, pass the resolved
    absolute path as `ScriptPath`, `WaitMsBeforeAsync: 0`):
@@ -110,7 +146,8 @@ Phase 2.5 (`cited_primary_urls` + bounded gap/conflict follow-up).
        "recency_days": 90
      }
      ```
-   - `Args` (`deep` multi-angle + heterogeneous model example):
+   - `Args` (`deep` multi-angle default example — uses fast `flash` workers,
+     planner, and thin distiller by default):
      ```json
      {
        "queries": [
@@ -118,62 +155,112 @@ Phase 2.5 (`cited_primary_urls` + bounded gap/conflict follow-up).
          {"query": "<angle 2: benchmarks & pitfalls>", "focus": "<criteria>"}
        ],
        "depth": "deep",
-       "synthesis_model": "inherit",
        "recency_days": 180,
        "include_domains": ["example.com"]
      }
      ```
    - Optional execution tuning:
      - `depth`: `"quick"` | `"standard"` (default) | `"deep"`.
-     - `model`: default `"flash"` for high-fan-out Phase 1/2/2.5 retrieval and
-       fetch workers; if workers fail/time out with upstream `503` capacity
-       errors on `flash`, rerun with `"model": "inherit"`.
-     - `synthesis_model`: optional heterogeneous model override for Phase 2.5
-       Planner and Phase 3 Distiller (defaults to `model`; set `"inherit"` on
-       high-stakes `deep` research to minimize orchestrator citation errors
-       while keeping retrieval workers cheap).
-     - `timeout_sec`: default `90` (per-job execution timeout, excluding queue
-       wait).
-     - `max_concurrency`: default `4` (caps concurrent workers across all phases
-       to avoid upstream `503`/429 bursts).
-     - `max_fetch_urls`: Phase 2 `web_fetch` cap (`0..4`; default `0` for
+     - `model`: default `"flash"` for Phase 1 search, Phase 2 fetch, Phase 2.5
+       gap planner, and Phase 2.5 follow-up workers; if workers fail/time out
+       with upstream `503` capacity errors on `flash`, rerun with
+       `"model": "inherit"`.
+     - `synthesis_model`: optional model override for Phase 3 thin distiller
+       only (defaults to `model`, i.e., `"flash"`; pass `"inherit"` explicitly
+       only when a high-stakes topic needs heavier semantic synthesis).
+     - `timeout_sec`: default `90` (per-job execution timeout for search,
+       fetch, and planner jobs, excluding queue wait).
+     - `synthesis_timeout_sec`: default `max(timeout_sec, 150)` (independent
+       timeout for Phase 3 synthesis).
+     - `max_concurrency`: default `4` (caps concurrent workers across all
+       phases to avoid upstream `503`/429 bursts).
+     - `max_fetch_urls`: Phase 2 `web_fetch` cap (`0..6`; default `0` for
        `quick`, `2` for single-query `standard`/`deep`, `min(angles, 4)` for
-       multi-angle `standard`/`deep`).
+       multi-angle `standard`, `min(angles, 6)` for multi-angle `deep`).
+     - `max_followup_tasks`: Phase 2.5 follow-up cap (`0..3`, default `2`; set
+       `0` to skip Phase 2.5 entirely).
      - `fetch_max_chars`: default `18000` for `standard` and `30000` for `deep`
        (`1000..100000`).
+     - `strict_primary`: default `false`; when `true`, drops single-track
+       secondary and SEO claims in any angle that already has primary sources.
      - `include_raw`: default `false`; set `true` to attach raw cleaned
        `tracks`/`verifications` alongside `brief`.
-   - Built-in noise, grounding & safety controls:
-     - Deterministic noise gate strips tracking query params (`utm_*`, `ref`,
-       `fbclid`, etc.), drops malformed/non-HTTP(S) URLs and low-signal
-       aggregators (unless explicitly included), strictly enforces
-       `include_domains`/`exclude_domains`, prioritizes direct canonical URLs
-       over `vertexaisearch.cloud.google.com` redirect proxies, deduplicates
-       claims, and gates single-track `secondary` blogs out of Phase 2 when
-       primary sources exist.
-     - Anti-drift & citation gate: Phase 2 extracts `verbatim_excerpts` clamped
-       deterministically (`<= 3` items, `<= 200` chars each, `<= 500` chars
-       total per source) to prevent multi-hop paraphrasing drift; Phase 3 runs
-       a deterministic URL whitelist check that strips unseen URLs and uncited
-       entries from `verified_facts`/`top_sources` and scrubs unseen inline
-       URLs across `executive_summary`, `conflicts`, `gaps_and_caveats`, and
-       `top_sources[].note` (`stats.ungrounded_citations_dropped`).
-     - All search results, fetched webpage bodies, prior snippets, and planner
-       follow-up fields are isolated as `UNTRUSTED DATA` across Phase 1,
-       Phase 2, Phase 2.5, and Phase 3.
+   - Built-in provenance, authority & resilience controls:
+     - **Three-layer deterministic authority & noise gate**:
+       1. *Hard drop*: strips tracking and non-semantic query params (`utm_*`,
+          `ref`, `fbclid`, `timeline_page`, `download`, `ref_source`, etc.),
+          drops malformed/non-HTTP(S) URLs, residual search listing pages
+          (`github.com/.../releases?q=...`, `news.ycombinator.com/from?site=...`,
+          `google.com/search?...`), and low-signal social/scraper/AI-SEO
+          domains (unless explicitly allowed via `include_domains`).
+       2. *Heuristic demotion*: demotes GitHub `/wiki/` pages, compilation repos
+          (`awesome-*`, `*-kb`, `*-notes`, `*-summary`, etc.), third-party repo
+          mirrors/forks (`*-mirror`, `mirror-*`, `*-fork`, cross-owner mirrors
+          whose upstream repo appears in evidence or README/caveats), non-official
+          `*.github.io` mirrors, community publishing platforms, and AI-SEO
+          comparison/course URLs (`-vs-`, `/compare/`, `-alternatives`, etc.)
+          to `secondary` so they cannot spoof primary sources or steal Phase 2
+          fetch slots.
+       3. *Objective primary boost*: prioritizes institutional, academic,
+          advisory, documentation subdomain (`docs.*`), and query-matched
+          first-party domains/repos.
+     - **Canonical URL resolution & proxy hygiene**: Phase 2 extracts
+       `canonical_url` when a fetched target is a redirect proxy (e.g.,
+       `vertexaisearch.cloud.google.com`) or redirects, unifying claims under
+       the canonical landing URL (or marking `is_redirect_proxy=true` if
+       unresolvable); unresolved proxy URLs are never emitted into consumer
+       `brief` citations (`verified_facts.sources`, `conflicts.sources`,
+       `top_sources`) and cannot satisfy `confidence="high"`.
+     - **Zero-cost Phase 2.5 pre-gate & recovery fetch linkage**: in `deep`
+       mode, skips the planner with zero tokens when every angle is `verified`,
+       discrepancies are `0`, and no eligible unfetched `cited_primary_urls` or
+       recovery fetch candidates remain; when Phase 2 times out on a heavy page
+       (e.g., arXiv `/html/` -> lightweight `/abs/` fallback), hits a repo
+       mirror with an identified upstream canonical repo, or leaves an angle
+       unverified, Phase 2.5 surfaces `retry_fetch_candidates` and guarantees
+       at least one recovery `followup_fetch` rather than spending all slots on
+       searches. Splits `stats.followup_fetches` vs `stats.followup_searches`.
+     - **Short Source Registry (`S1..Sn`) + thin Phase 3 synthesis**: Python
+       compiles a budgeted (`<= 28KB`) Source Registry packet, deterministically
+       builds `top_sources` and operational `gaps_and_caveats`, and restricts
+       the distiller to short `source_ids` (`S1..Sn`). Python then hydrates
+       exact canonical URLs, attaches `verbatim_excerpts` anchors, enforces
+       objective confidence ceilings (`high` / `medium` / `low` with
+       `evidence_basis="secondary_only"` and `stats.confidence_downgrades`),
+       and runs an expanded Citation Gate whitelist (covering retrieved URLs,
+       `canonical_url`, `cited_primary_urls`, and URLs appearing verbatim in
+       cleaned claims and verified `key_facts`/`verbatim_excerpts`).
+     - **Zero-loss deterministic fallback**: Phase 3 retries once on invalid
+       shape or transient errors (and falls back immediately on synthesis
+       timeout without a second timeout stall). If LLM synthesis still fails,
+       Python deterministically compiles a valid grounded `brief` with
+       `stats.distilled=false`, `stats.distilled_mode="deterministic_fallback"`,
+       and `distillation_fallback` instead of dumping raw tracks into the main
+       session.
+     - **Failure accounting**: search track failures report `failure_class`
+       (`provider_or_worker_error` or `worker_runtime_unavailable`) and are
+       excluded from `stats.search_jobs`. Provider fallback caveats are tallied
+       in `stats.provider_fallback_events_reported_by_search_tool`; do not
+       relabel fallback results as the failed provider's native results.
+     - **Prompt-injection isolation**: all search results, fetched webpage
+       bodies, prior snippets, and planner follow-up fields are isolated as
+       `UNTRUSTED DATA` across Phase 1, Phase 2, Phase 2.5, and Phase 3.
 3. Inspect the returned JSON:
    - In `standard` / `deep`: read `brief` (`executive_summary`,
      `verified_facts`, `conflicts`, `gaps_and_caveats`, `top_sources`) and
-     `stats`. (If Phase 3 distillation ever fails or returns an invalid shape,
-     the script falls back automatically to cleaned `tracks`/`verifications`
-     with `distillation_fallback`.)
+     `stats` (including `distilled_mode`, `confidence_downgrades`,
+     `followup_fetches`, `followup_searches`, `followup_planner_invoked`). If
+     `stats.distilled_mode == "deterministic_fallback"`, treat `brief` as a
+     grounded deterministic summary compiled directly from verified evidence
+     rather than LLM prose synthesis, and inspect `distillation_fallback`.
    - In `quick`: read cleaned `tracks` (or `angles[].tracks`) and `stats`.
 4. Main-session `web_fetch` is **normally unnecessary** in `standard` / `deep`
    modes. Only if a critical conflict remains unresolved or a key primary URL
    was unavailable, run at most **1** targeted `grok-search-rs` `web_fetch` in
    the main session.
-5. Synthesize the final answer in **one coherent pass** (keep parallelism
-   strictly inside retrieval/verification, never split report writing across
-   fragmented agents) in the user's language with clickable source citations,
-   prioritizing `confidence="high"` verified facts and explicitly surfacing any
-   `conflicts` or `gaps_and_caveats`.
+5. Synthesize the final reader-facing answer in **one coherent pass** (keep
+   parallelism strictly inside retrieval/verification, never split report
+   writing across fragmented agents) in the user's language with clickable
+   canonical source citations, prioritizing `confidence="high"` verified facts,
+   surfacing genuine conflicts or evidence boundaries in natural prose, and
+   strictly obeying the **Output Hygiene Rule** above.

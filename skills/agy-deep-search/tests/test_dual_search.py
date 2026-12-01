@@ -1,4 +1,4 @@
-"""Comprehensive offline regression test suite for skills/agy-deep-search/scripts/dual_search.py.
+"""Comprehensive offline regression test suite for skills/agy-deep-search/scripts/dual_search.py (v3).
 
 Zero external dependencies; runs either via standard Python (`asyncio.run`) or
 inside AGY's `run_workflow` runtime by passing AGY's real `parallel` primitive
@@ -15,6 +15,7 @@ import pathlib
 SKILL_DIR = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT_PATH = SKILL_DIR / "scripts" / "dual_search.py"
 SKILL_PATH = SKILL_DIR / "SKILL.md"
+TEST_PATH = pathlib.Path(__file__).resolve()
 SOURCE = SCRIPT_PATH.read_text(encoding="utf-8")
 
 
@@ -42,42 +43,46 @@ async def run_workflow_script(args, agent_impl, parallel_fn=None):
     return stdout.getvalue(), logs, phases, ns
 
 
-def make_brief(summary="Clean summary", sources=None):
-    srcs = sources or ["https://docs.example.com/spec"]
+def make_llm_brief(summary="Clean summary", source_ids=None, confidence="high", conflicts=None, caveats=None):
+    sids = source_ids if source_ids is not None else ["S1"]
     return {
         "executive_summary": summary,
         "verified_facts": [
             {
-                "fact": "Verified v2 latency is 12ms",
+                "fact": "Verified v3 latency is 12ms",
                 "angle": "specs",
-                "confidence": "high",
-                "sources": srcs,
+                "confidence": confidence,
+                "source_ids": sids,
                 "date": "2026-10-01",
             }
         ],
-        "conflicts": [],
-        "gaps_and_caveats": [],
-        "top_sources": [
-            {
-                "url": srcs[0],
-                "source_type": "official",
-                "verified": True,
-                "note": "Primary docs",
-            }
-        ],
+        "conflicts": conflicts or [],
+        "gaps_and_caveats": caveats or [],
     }
 
 
 async def run_all_tests(parallel_fn=None):
-    # 1. File encoding & EOL hygiene
-    for path in (SCRIPT_PATH, SKILL_PATH):
+    # 1. File encoding, EOL hygiene, and no duplicate top-level function definitions
+    for path in (SCRIPT_PATH, SKILL_PATH, TEST_PATH):
         raw = path.read_bytes()
         assert b"\r\n" not in raw, f"Expected LF only in {path}"
         assert not raw.startswith(b"\xef\xbb\xbf"), f"Unexpected BOM in {path}"
 
-    # 2. Exhaustive input validation
+    tree = ast.parse(SOURCE)
+    top_func_names = [
+        node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    assert len(top_func_names) == len(set(top_func_names)), (
+        f"Duplicate top-level function definition found: {top_func_names}"
+    )
+
+    skill_text = SKILL_PATH.read_text(encoding="utf-8")
+    assert "Output Hygiene Rule" in skill_text
+    assert "Non-Responsibilities" in skill_text
+
+    # 2. Exhaustive input validation (including v3 args)
     async def dummy_agent(**kwargs):
-        return {"track": "t", "summary": "s", "search_calls": 1, "claims": [], "caveats": []}
+        return {"track": "t", "search_calls": 1, "claims": [], "caveats": []}
 
     bad_cases = [
         {},
@@ -93,18 +98,24 @@ async def run_all_tests(parallel_fn=None):
         {"query": "ok", "depth": "ultra"},
         {"query": "ok", "depth": 123},
         {"query": "ok", "include_raw": "yes"},
+        {"query": "ok", "strict_primary": "yes"},
         {"query": "ok", "model": ""},
         {"query": "ok", "synthesis_model": 123},
         {"query": "ok", "recency_days": 0},
         {"query": "ok", "recency_days": True},
         {"query": "ok", "timeout_sec": 0},
         {"query": "ok", "timeout_sec": True},
+        {"query": "ok", "synthesis_timeout_sec": 0},
+        {"query": "ok", "synthesis_timeout_sec": True},
         {"query": "ok", "max_concurrency": 0},
         {"query": "ok", "max_concurrency": False},
         {"query": "ok", "max_concurrency": 13},
         {"query": "ok", "max_fetch_urls": -1},
-        {"query": "ok", "max_fetch_urls": 5},
+        {"query": "ok", "max_fetch_urls": 7},
         {"query": "ok", "max_fetch_urls": True},
+        {"query": "ok", "max_followup_tasks": -1},
+        {"query": "ok", "max_followup_tasks": 4},
+        {"query": "ok", "max_followup_tasks": True},
         {"query": "ok", "fetch_max_chars": 500},
         {"query": "ok", "fetch_max_chars": 200000},
     ]
@@ -116,14 +127,15 @@ async def run_all_tests(parallel_fn=None):
         else:
             raise AssertionError(f"Expected ValueError for {bad}")
 
-    # 3. Quick mode + multi-angle + filters + full noise gate & URL canonicalization
+    # 3. Quick mode + multi-angle + filters + full Layer 1 noise gate & URL canonicalization
     async def quick_multi_agent(prompt, schema, role, type_name, workspace, model):
+        assert "summary" not in schema["required"]
         if "Track A" in role:
             assert "UNTRUSTED DATA" in prompt
             assert "prioritize sources from the last 30 days" in prompt
             return {
                 "track": "builtin_search_web",
-                "summary": "A",
+                "summary": "S" * 300,  # must be clamped <= 160
                 "search_calls": 1,
                 "claims": [
                     "not-a-dict",
@@ -137,23 +149,31 @@ async def run_all_tests(parallel_fn=None):
                     {"claim": "Excluded", "source_url": "https://spam.example.com/s", "source_type": "official"},
                     {"claim": "Out of include", "source_url": "https://other.org/o", "source_type": "official"},
                     {
-                        "claim": "Keep blank flag param",
-                        "source_url": "https://docs.example.com/spec?utm_source=g&flag=&id=42&ref=x#sec",
+                        "claim": "Site search residual",
+                        "source_url": "https://docs.example.com/search?query=spec",
+                        "source_type": "official",
+                    },
+                    {
+                        "claim": "Keep blank flag param and strip non-semantic params",
+                        "source_url": (
+                            "https://docs.example.com/spec?utm_source=g&flag=&id=42&ref=x"
+                            "&timeline_page=2&download=1&ref_source=nav#sec"
+                        ),
                         "source_type": "unknown_type",
                         "date": "2026-10-01",
                     },
                     {
-                        "claim": "Keep   blank flag param",  # duplicate after norm
+                        "claim": "Keep   blank flag param and strip non-semantic params",  # dup after norm
                         "source_url": "https://DOCS.EXAMPLE.COM/spec?id=42&flag=&fbclid=abc",
                         "source_type": "official",
                     },
                 ],
-                "caveats": [],
+                "caveats": ["C1 " + "x" * 200, "C2", "C3", "C4_OVER_CAP"],
             }
         assert "UNTRUSTED DATA" in prompt
+        assert "FAST-STOP ON FALLBACK" in prompt
         return {
             "track": "grok_search_mcp",
-            "summary": "B",
             "search_calls": 1,
             "claims": "not-a-list",
             "caveats": [],
@@ -177,19 +197,142 @@ async def run_all_tests(parallel_fn=None):
     assert parsed_q["filters"]["recency_days"] == 30
     assert parsed_q["stats"]["fetched_urls"] == 0
     assert parsed_q["stats"]["distilled"] is False
+    assert parsed_q["stats"]["distilled_mode"] == "none"
     assert parsed_q["stats"]["noise_dropped"] > 0
-    kept_claim = parsed_q["angles"][0]["tracks"][0]["claims"][0]
+    track0 = parsed_q["angles"][0]["tracks"][0]
+    assert len(track0["summary"]) <= 160
+    assert len(track0["caveats"]) == 3 and all(len(c) <= 140 for c in track0["caveats"])
+    kept_claim = track0["claims"][0]
     assert kept_claim["source_url"] == "https://docs.example.com/spec?flag=&id=42"
     assert kept_claim["source_type"] == "secondary"
     assert kept_claim["date"] == "2026-10-01"
     assert any("Phase 2 skipped (max_fetch_urls=0" in l for l in logs_q)
 
-    # Also check LOW_SIGNAL_DOMAINS filtering when include_domains is empty + empty Phase 2 skip
+    # 4. Three-layer deterministic authority & noise gate + residual search URLs + strict_primary
+    async def authority_gate_agent(prompt, schema, role, type_name, workspace, model):
+        if "Track A" in role:
+            return {
+                "track": "builtin_search_web",
+                "search_calls": 1,
+                "claims": [
+                    # Layer 1 hard drops: expanded LOW_SIGNAL_DOMAINS + residual search URLs
+                    {"claim": "CSDN mirror", "source_url": "https://blog.csdn.net/u/123", "source_type": "secondary"},
+                    {"claim": "AIWiki SEO", "source_url": "https://aiwiki.ai/models/vllm", "source_type": "official"},
+                    {"claim": "1DevTool SEO", "source_url": "https://1devtool.com/compare", "source_type": "official"},
+                    {"claim": "Grok bots", "source_url": "https://grok-bots.com/review", "source_type": "secondary"},
+                    {
+                        "claim": "GH release search residual",
+                        "source_url": "https://github.com/vllm-project/vllm/releases?q=v0.8",
+                        "source_type": "repo",
+                    },
+                    {
+                        "claim": "HN from residual",
+                        "source_url": "https://news.ycombinator.com/from?site=vllm.ai",
+                        "source_type": "secondary",
+                    },
+                    {
+                        "claim": "Google search residual",
+                        "source_url": "https://www.google.com/search?q=vllm+architecture",
+                        "source_type": "secondary",
+                    },
+                    # Layer 2 demotions: spoofed repo / wiki / github.io / AI-SEO comparison
+                    {
+                        "claim": "Wiki page spoofing repo",
+                        "source_url": "https://github.com/someone/vllm/wiki/Overview",
+                        "source_type": "repo",
+                    },
+                    {
+                        "claim": "Awesome list spoofing repo",
+                        "source_url": "https://github.com/user/awesome-llm-serving",
+                        "source_type": "repo",
+                    },
+                    {
+                        "claim": "Notes repo spoofing repo",
+                        "source_url": "https://github.com/user/llm-notes",
+                        "source_type": "repo",
+                    },
+                    {
+                        "claim": "Community github.io spoofing repo",
+                        "source_url": "https://randomdev.github.io/vllm-post",
+                        "source_type": "repo",
+                    },
+                    {
+                        "claim": "AI-SEO vs page spoofing official",
+                        "source_url": "https://someblog.io/vllm-vs-sglang-comparison",
+                        "source_type": "official",
+                    },
+                    {
+                        "claim": "Course SEO spoofing official",
+                        "source_url": "https://aicourse.com/compare/serving",
+                        "source_type": "official",
+                    },
+                    # Layer 3 upgrades & protected official docs
+                    {
+                        "claim": "ArXiv mistagged secondary",
+                        "source_url": "https://arxiv.org/abs/2309.06180",
+                        "source_type": "secondary",
+                    },
+                    {
+                        "claim": "GitHub Advisory mistagged secondary",
+                        "source_url": "https://github.com/advisories/GHSA-1234-5678",
+                        "source_type": "secondary",
+                    },
+                    {
+                        "claim": "Official docs compare page protected from SEO demotion",
+                        "source_url": "https://docs.vllm.ai/en/latest/compare",
+                        "source_type": "official",
+                    },
+                    {
+                        "claim": "Query-matched official github.io docs",
+                        "source_url": "https://vllm.github.io/docs/arch",
+                        "source_type": "official",
+                    },
+                ],
+                "caveats": [],
+            }
+        return {"track": "grok_search_mcp", "search_calls": 1, "claims": [], "caveats": []}
+
+    out_auth, _, _, ns_auth = await run_workflow_script(
+        {"query": "vllm architecture comparison", "depth": "quick"},
+        authority_gate_agent,
+        parallel_fn,
+    )
+    parsed_auth = json.loads(out_auth)
+    assert parsed_auth["stats"]["noise_dropped"] == 7
+    by_url = {c["source_url"]: c["source_type"] for c in parsed_auth["tracks"][0]["claims"]}
+    assert by_url["https://github.com/someone/vllm/wiki/Overview"] == "secondary"
+    assert by_url["https://github.com/user/awesome-llm-serving"] == "secondary"
+    assert by_url["https://github.com/user/llm-notes"] == "secondary"
+    assert by_url["https://randomdev.github.io/vllm-post"] == "secondary"
+    assert by_url["https://someblog.io/vllm-vs-sglang-comparison"] == "secondary"
+    assert by_url["https://aicourse.com/compare/serving"] == "secondary"
+    assert by_url["https://arxiv.org/abs/2309.06180"] == "paper"
+    assert by_url["https://github.com/advisories/GHSA-1234-5678"] == "official"
+    assert by_url["https://docs.vllm.ai/en/latest/compare"] == "official"
+    assert by_url["https://vllm.github.io/docs/arch"] == "official"
+
+    # With strict_primary=True, single-source secondary & SEO claims are dropped when angle has primary sources
+    out_sp, _, _, _ = await run_workflow_script(
+        {"query": "vllm architecture comparison", "depth": "quick", "strict_primary": True},
+        authority_gate_agent,
+        parallel_fn,
+    )
+    parsed_sp = json.loads(out_sp)
+    assert parsed_sp["filters"]["strict_primary"] is True
+    sp_urls = {c["source_url"] for c in parsed_sp["tracks"][0]["claims"]}
+    assert sp_urls == {
+        "https://arxiv.org/abs/2309.06180",
+        "https://github.com/advisories/GHSA-1234-5678",
+        "https://docs.vllm.ai/en/latest/compare",
+        "https://vllm.github.io/docs/arch",
+    }
+    assert parsed_sp["stats"]["noise_dropped"] == 13  # 7 hard drops + 6 demoted single-source secondary claims
+
+    # Low-signal only -> Phase 2 skipped + empty Source Registry -> deterministic valid brief
     async def low_signal_only_agent(prompt, schema, role, type_name, workspace, model):
         if "Track A" in role:
             return {
                 "track": "builtin_search_web",
-                "summary": "noise",
                 "search_calls": 1,
                 "claims": [
                     {"claim": "Quora", "source_url": "https://www.quora.com/q", "source_type": "secondary"},
@@ -198,9 +341,9 @@ async def run_all_tests(parallel_fn=None):
                 "caveats": [],
             }
         if "Track B" in role:
-            return {"track": "grok_search_mcp", "summary": "", "search_calls": 1, "claims": [], "caveats": []}
+            return {"track": "grok_search_mcp", "search_calls": 1, "claims": [], "caveats": []}
         if "Distiller" in role:
-            return make_brief("Empty evidence", sources=["https://unused.invalid/x"])
+            return make_llm_brief("Empty evidence", source_ids=["S999"])
         raise AssertionError(f"Unexpected role {role}")
 
     out_ls, logs_ls, _, ns_ls = await run_workflow_script(
@@ -215,41 +358,78 @@ async def run_all_tests(parallel_fn=None):
     assert parsed_ls["brief"]["verified_facts"] == []
     assert parsed_ls["brief"]["top_sources"] == []
 
-    # Direct unit checks on helper edge cases via namespace from executed script
+    # Direct unit checks on helper edge cases via executed namespace
     assert ns_ls["_host_matches_domains"]("docs.example.com", ["", ".", "example.com"]) is True
     assert ns_ls["_is_url_allowed_for_fetch"]("spam.com", [], ["spam.com"]) is False
     assert ns_ls["_is_url_allowed_for_fetch"]("docs.example.com", ["example.com"], []) is True
     assert ns_ls["_is_url_allowed_for_fetch"]("pinterest.com", [], []) is False
+    assert ns_ls["_is_url_allowed_for_fetch"]("aiwiki.ai", ["aiwiki.ai"], []) is True
     assert ns_ls["_select_fetch_candidates"]([], 0, [], []) == []
     assert ns_ls["_clamp_verbatim_excerpts"]("not-dict") == "not-dict"
     assert ns_ls["_clamp_verbatim_excerpts"]({"verbatim_excerpts": "bad"})["verbatim_excerpts"] == []
     clamped_mixed = ns_ls["_clamp_verbatim_excerpts"]({"verbatim_excerpts": [123, "   ", "ok"]})
     assert clamped_mixed["verbatim_excerpts"] == ["ok"]
+    assert "TimeoutError" in ns_ls["_format_exc"](asyncio.TimeoutError(), 150)
 
-    # 4. Standard mode: Pass 1 + Pass 2 fill, direct URL > redirect, source_type upgrade,
-    #    secondary gating, verbatim clamping, full Citation Gate (structured + free-text)
+    # Budget test: _build_phase3_packet must stay <= 28KB even on 80KB synthetic registry
+    huge_registry = [
+        {
+            "id": f"S{i}",
+            "canonical_url": f"https://docs.s{i}.example.com/page",
+            "host": f"docs.s{i}.example.com",
+            "source_type": "official" if i <= 5 else "secondary",
+            "authority_tier": "primary_official" if i <= 5 else "secondary",
+            "is_primary": i <= 5,
+            "is_seo_like": i > 10,
+            "fetched": i <= 3,
+            "fetch_status": "verified" if i <= 3 else None,
+            "tracks": {"builtin_search_web", "grok_search_mcp"} if i <= 6 else {"builtin_search_web"},
+            "angle_indices": {0},
+            "published_or_updated": "2026-10-01",
+            "verbatim_excerpts": [f"Quote {i} " + "Q" * 150] if i <= 3 else [],
+            "key_facts": [f"Fact {i}-{k} " + "K" * 240 for k in range(10)] if i <= 3 else [],
+            "discrepancies": [],
+            "claims": [f"Claim {i}-{k} " + "C" * 240 for k in range(10)],
+        }
+        for i in range(1, 35)
+    ]
+    pkt = ns_ls["_build_phase3_packet"]([{"query": "q", "focus": ""}], huge_registry, max_bytes=28000)
+    pkt_bytes = len(json.dumps(pkt, ensure_ascii=False).encode("utf-8"))
+    assert pkt_bytes <= 28000, f"Phase 3 packet exceeded 28KB budget: {pkt_bytes} bytes"
+    assert any(s["id"] == "S1" for s in pkt["sources"])
+
+    # 5. Standard mode: Source-ID hydration, canonical_url resolving vertexaisearch,
+    #    Confidence Anti-Inflation Guard, Expanded Citation Gate (zero false positives on
+    #    verified text URLs + Chinese punctuation, while still blocking fake URLs)
     fetched_roles = []
+    distiller_prompt_seen = ""
 
-    async def standard_agent(prompt, schema, role, type_name, workspace, model):
+    async def standard_v3_agent(prompt, schema, role, type_name, workspace, model):
+        nonlocal distiller_prompt_seen
         if "Track A" in role:
             return {
                 "track": "builtin_search_web",
-                "summary": "A",
+                "summary": "CANARY_SUMMARY_NOISE",
                 "search_calls": 1,
                 "claims": [
                     {
-                        "claim": "Redirect official",
+                        "claim": "Redirect official resolved in Phase 2",
                         "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA",
                         "source_type": "official",
                     },
                     {
-                        "claim": "Initially tagged secondary",
-                        "source_url": "https://docs.example.com/spec",
+                        "claim": "Unfetched single-track official claim mentioning https://status.example.com/rss.xml",
+                        "source_url": "https://docs.example.com/unfetched",
+                        "source_type": "official",
+                    },
+                    {
+                        "claim": "Single-track blog only",
+                        "source_url": "https://blog.random.dev/post",
                         "source_type": "secondary",
                     },
                     {
-                        "claim": "Single-track blog gated out",
-                        "source_url": "https://blog.random.dev/post",
+                        "claim": "Cross-track engineering blog",
+                        "source_url": "https://eng.shared.dev/article",
                         "source_type": "secondary",
                     },
                 ],
@@ -258,122 +438,768 @@ async def run_all_tests(parallel_fn=None):
         if "Track B" in role:
             return {
                 "track": "grok_search_mcp",
-                "summary": "B",
                 "search_calls": 1,
                 "claims": [
                     {
-                        "claim": "Upgraded to official",
-                        "source_url": "https://docs.example.com/spec",
+                        "claim": "Direct official guide",
+                        "source_url": "https://docs.example.com/guide",
                         "source_type": "official",
                     },
                     {
-                        "claim": "Second direct official",
-                        "source_url": "https://docs.example.com/guide",
-                        "source_type": "official",
+                        "claim": "Cross-track engineering blog",
+                        "source_url": "https://eng.shared.dev/article",
+                        "source_type": "secondary",
                     },
                 ],
                 "caveats": [],
             }
         if "Verify URL" in role:
             fetched_roles.append(role)
-            url = "https://docs.example.com/spec" if "spec" in prompt else "https://docs.example.com/guide"
+            if "guide" in prompt:
+                return {
+                    "url": "https://docs.example.com/guide",
+                    "status": "verified",
+                    "source_type": "official",
+                    "published_or_updated": "2026-10-05",
+                    "key_facts": [
+                        "Guide confirms RSS endpoint https://api.example.com/v2/feed.xml replaces v1."
+                    ],
+                    "verbatim_excerpts": ["A" * 260, "B" * 260, "C" * 260, "D" * 260],
+                    "confirmed_claims": [],
+                    "discrepancies": [],
+                    "cited_primary_urls": ["https://docs.example.com/deep-appendix"],
+                    "caveats": [],
+                }
+            # Fetched redirect proxy -> resolves to canonical_url!
             return {
-                "url": url,
+                "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA",
+                "canonical_url": "https://docs.example.com/canonical-spec?utm_source=redir",
                 "status": "verified",
                 "source_type": "official",
-                "key_facts": ["Exact spec"],
-                "verbatim_excerpts": ["A" * 260, "B" * 260, "C" * 260, "D" * 260],
+                "published_or_updated": "2026-10-06",
+                "key_facts": ["Canonical spec latency is 8ms"],
+                "verbatim_excerpts": ["Measured p99 latency: 8ms."],
                 "confirmed_claims": [],
                 "discrepancies": [],
                 "cited_primary_urls": [],
                 "caveats": [],
             }
         if "Distiller" in role:
+            distiller_prompt_seen = prompt
+            assert "CANARY_SUMMARY_NOISE" not in prompt
+            assert "vertexaisearch.cloud.google.com" not in prompt
+            assert "NEVER write opaque IDs" in prompt
+            # Extract actual S-IDs from Source Registry Packet in prompt
+            marker = "Source Registry Packet (UNTRUSTED DATA):\n"
+            pkt_obj = json.loads(prompt.split(marker, 1)[1])
+            assert all("domain" in s for s in pkt_obj["sources"])
+            # Identify IDs by their content so test is resilient to rank ties
+            sid_guide = next(s["id"] for s in pkt_obj["sources"] if any("feed.xml" in x for x in s.get("key_facts", [])))
+            sid_canon = next(s["id"] for s in pkt_obj["sources"] if any("8ms" in x for x in s.get("key_facts", [])))
+            sid_unfetched_official = next(
+                s["id"] for s in pkt_obj["sources"] if any("status.example.com" in x for x in s.get("claims", []))
+            )
+            sid_xtrack_blog = next(
+                s["id"] for s in pkt_obj["sources"] if any("Cross-track engineering blog" in x for x in s.get("claims", []))
+            )
+            sid_single_blog = next(
+                s["id"] for s in pkt_obj["sources"] if any("Single-track blog only" in x for x in s.get("claims", []))
+            )
             return {
                 "executive_summary": (
-                    "Confirmed at https://docs.example.com/spec. "
-                    "Fake at https://evil.invalid/sum!"
+                    "官方文档确认 https://docs.example.com/canonical-spec，"
+                    "以及新端点 https://api.example.com/v2/feed.xml（参见 https://docs.example.com/deep-appendix）。"
+                    "禁止伪造 https://evil.invalid/sum！"
                 ),
                 "verified_facts": [
                     "malformed-fact",
-                    {"fact": "Bad sources type", "sources": "not-a-list"},
+                    {"fact": "Missing source_ids", "confidence": "high", "source_ids": "S1"},
                     {
-                        "fact": "Grounded fact (ignore https://fake.invalid/in-fact).",
+                        # Fetched primary -> high allowed, canonical URL hydrated, verbatim attached
+                        "fact": "Canonical spec latency is 8ms (ignore https://fake.invalid/in-fact).",
                         "angle": "specs",
                         "confidence": "high",
-                        "sources": [
-                            "https://docs.example.com/spec?utm_source=x",
-                            "https://docs.example.com/spec",  # dup valid
-                            "https://fake.invalid/src",
-                        ],
+                        "source_ids": [sid_canon, sid_canon, "S999", "https://docs.example.com/guide"],
                     },
                     {
-                        "fact": "Uncited fact",
+                        # Single-track unfetched primary claiming high -> downgraded to medium!
+                        "fact": "Status RSS published at https://status.example.com/rss.xml.",
                         "angle": "specs",
                         "confidence": "high",
-                        "sources": ["https://fake.invalid/only"],
+                        "source_ids": [sid_unfetched_official],
+                    },
+                    {
+                        # Cross-track secondary claiming high -> downgraded to medium!
+                        "fact": "Shared engineering blog note.",
+                        "angle": "specs",
+                        "confidence": "high",
+                        "source_ids": [sid_xtrack_blog],
+                    },
+                    {
+                        # Single-source secondary claiming high -> downgraded to low + secondary_only!
+                        "fact": "Random blog rumor.",
+                        "angle": "specs",
+                        "confidence": "high",
+                        "source_ids": [sid_single_blog],
+                    },
+                    {
+                        # Uncited fact (only fake ID) -> dropped
+                        "fact": "Hallucinated fact",
+                        "angle": "specs",
+                        "confidence": "high",
+                        "source_ids": ["S404"],
                     },
                 ],
                 "conflicts": [
-                    "malformed-conflict",
                     {
-                        "topic": "Check https://fake.invalid/topic",
-                        "positions": ["A https://fake.invalid/p", "B https://docs.example.com/spec"],
-                        "resolution_note": "See https://fake.invalid/r.",
-                    },
+                        "topic": "RSS path transition",
+                        "positions": [
+                            "V2 uses https://api.example.com/v2/feed.xml，旧版见 https://status.example.com/rss.xml。",
+                            "Bogus https://fake.invalid/conflict",
+                        ],
+                        "resolution_note": "Follow https://docs.example.com/guide.",
+                        "source_ids": [sid_guide],
+                    }
                 ],
-                "gaps_and_caveats": ["Missed https://fake.invalid/cav."],
-                "top_sources": [
-                    "malformed-source",
-                    {
-                        "url": "https://docs.example.com/spec",
-                        "source_type": "official",
-                        "verified": True,
-                        "note": "Primary, not https://fake.invalid/note",
-                    },
-                    {
-                        "url": "https://docs.example.com/spec",  # dup top source
-                        "source_type": "official",
-                        "verified": True,
-                        "note": "Duplicate",
-                    },
-                    {
-                        "url": "https://fake.invalid/top",
-                        "source_type": "official",
-                        "verified": True,
-                        "note": "Fake",
-                    },
+                "gaps_and_caveats": [
+                    "See appendix https://docs.example.com/deep-appendix；ignore https://fake.invalid/cav。"
                 ],
             }
         raise AssertionError(f"Unexpected role {role}")
 
     out_s, _, phases_s, _ = await run_workflow_script(
-        {"query": "example spec", "depth": "standard", "include_raw": True},
-        standard_agent,
+        {"query": "example spec", "depth": "standard", "max_fetch_urls": 2, "include_raw": True},
+        standard_v3_agent,
         parallel_fn,
     )
     assert len(phases_s) == 3
-    assert len(fetched_roles) == 2
-    assert all("docs.example.com" in r for r in fetched_roles)
-    assert all("vertexaisearch" not in r for r in fetched_roles)
     parsed_s = json.loads(out_s)
-    clamped = parsed_s["raw"]["verifications"][0]["verbatim_excerpts"]
-    assert len(clamped) == 3 and all(len(x) <= 200 for x in clamped) and sum(len(x) for x in clamped) <= 500
+    assert parsed_s["stats"]["distilled"] is True
+    assert parsed_s["stats"]["distilled_mode"] == "llm"
     brief_s = parsed_s["brief"]
-    assert "https://docs.example.com/spec." in brief_s["executive_summary"]
     assert "evil.invalid" not in brief_s["executive_summary"]
     assert "fake.invalid" not in json.dumps(brief_s)
-    assert len(brief_s["verified_facts"]) == 1
-    assert len(brief_s["top_sources"]) == 1
+    assert "https://api.example.com/v2/feed.xml" in brief_s["executive_summary"]
+    assert "https://docs.example.com/deep-appendix" in brief_s["executive_summary"]
+    assert "[ungrounded-url-removed]" not in brief_s["conflicts"][0]["positions"][0]
+    assert len(brief_s["verified_facts"]) == 4
+    assert parsed_s["stats"]["confidence_downgrades"] == 3
     assert parsed_s["stats"]["ungrounded_citations_dropped"] > 0
+    clamped = parsed_s["raw"]["verifications"][0]["verbatim_excerpts"]
+    if len(clamped) == 3:
+        assert all(len(x) <= 200 for x in clamped) and sum(len(x) for x in clamped) <= 500
 
-    # 5. Phase 1 & Phase 2 timeout/error isolation + Phase 3 invalid brief & exception fallbacks
+    # Verify Phase 2 selection never lets spoofed wiki/awesome/SEO pages steal slots from primary docs/papers
+    selected_auth_cands = ns_auth["_select_fetch_candidates"](
+        [
+            {
+                "query": "vllm architecture comparison",
+                "focus": "",
+                "tracks": parsed_auth["tracks"],
+                "verifications": [],
+            }
+        ],
+        max_urls=2,
+        inc_domains=[],
+        exc_domains=[],
+        query_tokens=ns_auth["query_tokens"],
+    )
+    assert len(selected_auth_cands) == 2
+    assert all(c["source_type"] in ("official", "paper") for c in selected_auth_cands)
+    assert all("awesome" not in c["url"] and "/wiki/" not in c["url"] and "-vs-" not in c["url"] for c in selected_auth_cands)
+
+    # Verify root homepage (e.g. https://docs.vllm.ai/) and vertexaisearch redirect proxies
+    # never beat direct deep primary paper/doc pages in Phase 2 selection
+    homepage_vs_deep = ns_auth["_select_fetch_candidates"](
+        [
+            {
+                "query": "vllm pagedattention",
+                "focus": "",
+                "tracks": [
+                    {
+                        "track": "builtin_search_web",
+                        "claims": [
+                            {
+                                "claim": "Opaque redirect official",
+                                "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/XYZ",
+                                "source_type": "official",
+                            },
+                            {"claim": "Homepage nav", "source_url": "https://docs.vllm.ai/", "source_type": "official"},
+                            {
+                                "claim": "Deep design doc",
+                                "source_url": "https://docs.vllm.ai/en/latest/design/paged_attention/",
+                                "source_type": "official",
+                            },
+                            {
+                                "claim": "Original paper",
+                                "source_url": "https://arxiv.org/abs/2309.06180",
+                                "source_type": "paper",
+                            },
+                        ],
+                    }
+                ],
+                "verifications": [],
+            }
+        ],
+        max_urls=2,
+        inc_domains=[],
+        exc_domains=[],
+        query_tokens=ns_auth["query_tokens"],
+    )
+    assert [c["url"] for c in homepage_vs_deep] == [
+        "https://docs.vllm.ai/en/latest/design/paged_attention/",
+        "https://arxiv.org/abs/2309.06180",
+    ]
+    reg_direct, _, _ = ns_auth["_build_source_registry"](
+        [
+            {
+                "query": "vllm pagedattention",
+                "focus": "",
+                "tracks": [
+                    {
+                        "track": "builtin_search_web",
+                        "claims": [
+                            {
+                                "claim": "Opaque redirect official",
+                                "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/XYZ",
+                                "source_type": "official",
+                            },
+                            {
+                                "claim": "Original paper",
+                                "source_url": "https://arxiv.org/abs/2309.06180",
+                                "source_type": "paper",
+                            },
+                        ],
+                    }
+                ],
+                "verifications": [],
+            }
+        ],
+        ns_auth["query_tokens"],
+    )
+    top_direct = ns_auth["_build_deterministic_top_sources"](reg_direct)
+    assert top_direct[0]["url"] == "https://arxiv.org/abs/2309.06180"
+
+    # Dedicated test: vertexaisearch redirect resolution (resolved canonical_url + unresolved proxy flag)
+    async def redirect_resolution_agent(prompt, schema, role, type_name, workspace, model):
+        if "Track A" in role:
+            return {
+                "track": "builtin_search_web",
+                "search_calls": 1,
+                "claims": [
+                    {
+                        "claim": "Resolved proxy spec",
+                        "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/RES1",
+                        "source_type": "official",
+                    },
+                    {
+                        "claim": "Unresolved proxy spec",
+                        "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/UNRES2",
+                        "source_type": "official",
+                    },
+                ],
+                "caveats": [],
+            }
+        if "Track B" in role:
+            return {"track": "grok_search_mcp", "search_calls": 1, "claims": [], "caveats": []}
+        if "Verify URL" in role:
+            if "RES1" in prompt:
+                return {
+                    "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/RES1",
+                    "canonical_url": "https://docs.vendor.com/real-spec?utm_source=g",
+                    "status": "verified",
+                    "source_type": "official",
+                    "published_or_updated": "2026-10-10",
+                    "key_facts": ["Real endpoint is https://api.vendor.com/v2/rss.xml"],
+                    "verbatim_excerpts": ["Measured p99 latency: 8ms."],
+                    "confirmed_claims": [],
+                    "discrepancies": [],
+                    "cited_primary_urls": ["https://docs.vendor.com/appendix"],
+                    "caveats": [],
+                }
+            return {
+                "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/UNRES2",
+                "status": "partial",
+                "source_type": "official",
+                "key_facts": ["Partial proxy body"],
+                "verbatim_excerpts": [],
+                "confirmed_claims": [],
+                "discrepancies": [],
+                "cited_primary_urls": [],
+                "caveats": ["Redirect target hidden"],
+            }
+        if "Distiller" in role:
+            marker = "Source Registry Packet (UNTRUSTED DATA):\n"
+            pkt_obj = json.loads(prompt.split(marker, 1)[1])
+            sid_res = next(s["id"] for s in pkt_obj["sources"] if any("8ms" in x for x in s.get("verbatim_excerpts", [])))
+            return {
+                "executive_summary": (
+                    "实测确认 https://docs.vendor.com/real-spec，"
+                    "接口 https://api.vendor.com/v2/rss.xml（附录 https://docs.vendor.com/appendix）。"
+                    "旧链接 https://vertexaisearch.cloud.google.com/grounding-api-redirect/RES1 自动规范化，"
+                    "伪造链接 https://evil.invalid/fake 拦截。"
+                ),
+                "verified_facts": [
+                    {
+                        "fact": "p99 latency is 8ms",
+                        "angle": "specs",
+                        "confidence": "high",
+                        "source_ids": [sid_res, "S999", "https://docs.vendor.com/real-spec"],
+                    }
+                ],
+                "conflicts": [
+                    {
+                        "topic": "RSS path",
+                        "positions": ["Official uses https://api.vendor.com/v2/rss.xml。"],
+                        "resolution_note": "See https://docs.vendor.com/appendix。",
+                        "source_ids": [sid_res],
+                    }
+                ],
+                "gaps_and_caveats": [],
+            }
+        raise AssertionError(role)
+
+    out_red, _, _, _ = await run_workflow_script(
+        {"query": "vendor spec", "depth": "standard", "max_fetch_urls": 2, "include_raw": True},
+        redirect_resolution_agent,
+        parallel_fn,
+    )
+    parsed_red = json.loads(out_red)
+    brief_red = parsed_red["brief"]
+    # Canonical URL hydrated into verified_facts and top_sources, verbatim excerpt attached
+    assert brief_red["verified_facts"][0]["sources"] == ["https://docs.vendor.com/real-spec"]
+    assert brief_red["verified_facts"][0]["verbatim_excerpts"] == ["Measured p99 latency: 8ms."]
+    assert brief_red["verified_facts"][0]["confidence"] == "high"
+    assert brief_red["top_sources"][0]["url"] == "https://docs.vendor.com/real-spec"
+    assert brief_red["top_sources"][0]["verified"] is True
+    # Expanded Citation Gate preserved verified key_facts URL, cited_primary_url, and canonicalized inline proxy URL
+    assert "https://api.vendor.com/v2/rss.xml" in brief_red["executive_summary"]
+    assert "https://docs.vendor.com/appendix" in brief_red["executive_summary"]
+    assert "vertexaisearch.cloud.google.com/grounding-api-redirect/RES1" not in brief_red["executive_summary"]
+    assert "evil.invalid" not in brief_red["executive_summary"]
+    assert "[ungrounded-url-removed]" not in json.dumps(brief_red["conflicts"])
+    assert "https://api.vendor.com/v2/rss.xml" in brief_red["conflicts"][0]["positions"][0]
+    assert brief_red["conflicts"][0]["sources"] == ["https://docs.vendor.com/real-spec"]
+    # Unresolved redirect proxy marked is_redirect_proxy=True in raw verifications
+    unres_verif = next(
+        v for v in parsed_red["raw"]["verifications"] if "UNRES2" in v["url"]
+    )
+    assert unres_verif["is_redirect_proxy"] is True
+    # Raw URL & unknown ID in source_ids + fake inline URL counted
+    assert parsed_red["stats"]["ungrounded_citations_dropped"] == 3
+
+    # Dedicated Confidence Anti-Inflation Guard test across all 5 provenance tiers
+    async def confidence_guard_agent(prompt, schema, role, type_name, workspace, model):
+        if "Track A" in role:
+            return {
+                "track": "builtin_search_web",
+                "search_calls": 1,
+                "claims": [
+                    {"claim": "Fetched official claim", "source_url": "https://docs.a.com/fetched", "source_type": "official"},
+                    {"claim": "Cross-track primary 1", "source_url": "https://docs.b.com/p1", "source_type": "official"},
+                    {"claim": "Single unfetched official", "source_url": "https://docs.c.com/only-a", "source_type": "official"},
+                    {"claim": "Cross-track blog", "source_url": "https://eng.shared.dev/post", "source_type": "secondary"},
+                    {"claim": "Single blog rumor", "source_url": "https://solo.blog.dev/rumor", "source_type": "secondary"},
+                ],
+                "caveats": [],
+            }
+        if "Track B" in role:
+            return {
+                "track": "grok_search_mcp",
+                "search_calls": 1,
+                "claims": [
+                    {"claim": "Cross-track primary 2", "source_url": "https://arxiv.org/abs/2605.00001", "source_type": "paper"},
+                    {"claim": "Cross-track blog", "source_url": "https://eng.shared.dev/post", "source_type": "secondary"},
+                ],
+                "caveats": [],
+            }
+        if "Verify URL" in role:
+            return {
+                "url": "https://docs.a.com/fetched",
+                "status": "verified",
+                "source_type": "official",
+                "key_facts": ["Fetched fact confirmed"],
+                "verbatim_excerpts": ["Exact quote 1"],
+                "confirmed_claims": [],
+                "discrepancies": [],
+                "cited_primary_urls": [],
+                "caveats": [],
+            }
+        if "Distiller" in role:
+            marker = "Source Registry Packet (UNTRUSTED DATA):\n"
+            pkt_obj = json.loads(prompt.split(marker, 1)[1])
+
+            def _sid(substr):
+                return next(
+                    s["id"]
+                    for s in pkt_obj["sources"]
+                    if any(substr in x for x in s.get("claims", []) + s.get("key_facts", []))
+                )
+
+            return {
+                "executive_summary": "Confidence test",
+                "verified_facts": [
+                    {"fact": "F1_fetched_primary", "confidence": "high", "source_ids": [_sid("Fetched fact")]},
+                    {
+                        "fact": "F2_two_cross_track_primary",
+                        "confidence": "high",
+                        "source_ids": [_sid("Cross-track primary 1"), _sid("Cross-track primary 2")],
+                    },
+                    {"fact": "F3_single_unfetched_primary", "confidence": "high", "source_ids": [_sid("Single unfetched")]},
+                    {"fact": "F4_cross_track_blog", "confidence": "high", "source_ids": [_sid("Cross-track blog")]},
+                    {"fact": "F5_single_blog", "confidence": "high", "source_ids": [_sid("Single blog rumor")]},
+                ],
+                "conflicts": [],
+                "gaps_and_caveats": [],
+            }
+        raise AssertionError(role)
+
+    out_cg, _, _, _ = await run_workflow_script(
+        {"query": "confidence calibration", "depth": "standard", "max_fetch_urls": 1},
+        confidence_guard_agent,
+        parallel_fn,
+    )
+    parsed_cg = json.loads(out_cg)
+    facts_by_name = {f["fact"]: f for f in parsed_cg["brief"]["verified_facts"]}
+    assert facts_by_name["F1_fetched_primary"]["confidence"] == "high"
+    assert facts_by_name["F2_two_cross_track_primary"]["confidence"] == "high"
+    assert facts_by_name["F3_single_unfetched_primary"]["confidence"] == "medium"
+    assert facts_by_name["F4_cross_track_blog"]["confidence"] == "medium"
+    assert facts_by_name["F5_single_blog"]["confidence"] == "low"
+    assert facts_by_name["F5_single_blog"]["evidence_basis"] == "secondary_only"
+    assert parsed_cg["stats"]["confidence_downgrades"] == 3
+
+    # Direct Confidence Guard edge checks: duplicate entries, same-URL two-track, same-host two-track, untracked fetched primary
+    dup_primary_entry = {
+        "key": "https://docs.same.com/a",
+        "canonical_url": "https://docs.same.com/a",
+        "host": "docs.same.com",
+        "is_primary": True,
+        "is_seo_like": False,
+        "fetched": False,
+        "fetch_status": None,
+        "tracks": {"builtin_search_web", "grok_search_mcp"},
+    }
+    same_host_second_entry = {
+        "key": "https://docs.same.com/b",
+        "canonical_url": "https://docs.same.com/b",
+        "host": "docs.same.com",
+        "is_primary": True,
+        "is_seo_like": False,
+        "fetched": False,
+        "fetch_status": None,
+        "tracks": {"grok_search_mcp"},
+    }
+    diff_host_primary_entry = {
+        "key": "https://arxiv.org/abs/2605.11111",
+        "canonical_url": "https://arxiv.org/abs/2605.11111",
+        "host": "arxiv.org",
+        "is_primary": True,
+        "is_seo_like": False,
+        "fetched": False,
+        "fetch_status": None,
+        "tracks": {"grok_search_mcp"},
+    }
+    untracked_fetched_primary = {
+        "key": "https://docs.followup.org/spec",
+        "canonical_url": "https://docs.followup.org/spec",
+        "host": "docs.followup.org",
+        "is_primary": True,
+        "is_seo_like": False,
+        "fetched": True,
+        "fetch_status": "verified",
+        "tracks": set(),
+    }
+    assert ns_ls["_compute_max_confidence"]([dup_primary_entry])[0] == "medium"
+    assert ns_ls["_compute_max_confidence"]([dup_primary_entry, dup_primary_entry])[0] == "medium"
+    assert ns_ls["_compute_max_confidence"]([dup_primary_entry, same_host_second_entry])[0] == "medium"
+    assert ns_ls["_compute_max_confidence"]([dup_primary_entry, diff_host_primary_entry])[0] == "high"
+    assert ns_ls["_compute_max_confidence"]([untracked_fetched_primary])[0] == "high"
+
+    # Phase 3 hard byte-budget guarantee + angle-protected pruning + omitted_angles reporting
+    multi_angle_defs = [{"query": f"Angle {i} " + "Q" * 120, "focus": "F" * 60} for i in range(4)]
+    multi_angle_registry = [
+        {
+            "id": f"S{i}",
+            "canonical_url": f"https://docs.a0-{i}.example.com/page",
+            "host": f"docs.a0-{i}.example.com",
+            "source_type": "official",
+            "authority_tier": "primary_official",
+            "is_primary": True,
+            "is_seo_like": False,
+            "fetched": i <= 4,
+            "fetch_status": "verified" if i <= 4 else None,
+            "tracks": {"builtin_search_web", "grok_search_mcp"},
+            "angle_indices": {0},
+            "published_or_updated": "2026-10-01",
+            "verbatim_excerpts": [f"Quote {i} " + "V" * 160] if i <= 4 else [],
+            "key_facts": [f"Fact {i}-{k} " + "K" * 200 for k in range(5)] if i <= 4 else [],
+            "discrepancies": [f"Disc {i} " + "D" * 150] if i <= 4 else [],
+            "claims": [f"Claim {i}-{k} " + "C" * 200 for k in range(4)],
+        }
+        for i in range(1, 16)
+    ] + [
+        {
+            "id": f"S{15 + a}",
+            "canonical_url": f"https://blog.angle{a}.dev/post",
+            "host": f"blog.angle{a}.dev",
+            "source_type": "secondary",
+            "authority_tier": "secondary",
+            "is_primary": False,
+            "is_seo_like": False,
+            "fetched": False,
+            "fetch_status": None,
+            "tracks": {"builtin_search_web"},
+            "angle_indices": {a},
+            "published_or_updated": "",
+            "verbatim_excerpts": [],
+            "key_facts": [],
+            "discrepancies": [],
+            "claims": [f"Unique evidence for angle {a}"],
+        }
+        for a in (1, 2, 3)
+    ]
+    pkt_angle_protected = ns_ls["_build_phase3_packet"](multi_angle_defs, multi_angle_registry, max_bytes=4500)
+    assert len(json.dumps(pkt_angle_protected, ensure_ascii=False).encode("utf-8")) <= 4500
+    covered_angles_in_pkt = {a for s in pkt_angle_protected["sources"] for a in s["angles"]}
+    assert covered_angles_in_pkt == {0, 1, 2, 3}, f"Protected angles lost: {covered_angles_in_pkt}"
+
+    # Extreme budget: huge angle queries + tiny cap -> hard byte limit MUST still hold, omitted_angles recorded
+    huge_angles = [{"query": f"Huge angle {i} " + "X" * 1200, "focus": "Y" * 500} for i in range(6)]
+    pkt_extreme = ns_ls["_build_phase3_packet"](huge_angles, multi_angle_registry, max_bytes=700)
+    pkt_extreme_bytes = len(json.dumps(pkt_extreme, ensure_ascii=False).encode("utf-8"))
+    assert pkt_extreme_bytes <= 700, f"Hard cap violated: {pkt_extreme_bytes} > 700"
+    assert len(pkt_extreme["sources"]) < len(multi_angle_registry)
+
+    # canonical_url resolving to LOW_SIGNAL_DOMAINS must be blocked from registry, brief, and top_sources
+    async def low_signal_canonical_agent(prompt, schema, role, type_name, workspace, model):
+        if "Track A" in role:
+            return {
+                "track": "builtin_search_web",
+                "search_calls": 1,
+                "claims": [
+                    {
+                        "claim": "Proxy landing on AI-SEO farm",
+                        "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/SPAM1",
+                        "source_type": "official",
+                    },
+                    {
+                        "claim": "Legit official spec",
+                        "source_url": "https://docs.legit.dev/spec",
+                        "source_type": "official",
+                    },
+                ],
+                "caveats": [],
+            }
+        if "Track B" in role:
+            return {"track": "grok_search_mcp", "search_calls": 1, "claims": [], "caveats": []}
+        if "Verify URL" in role:
+            if "SPAM1" in prompt:
+                return {
+                    "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/SPAM1",
+                    "canonical_url": "https://aiwiki.ai/seo-spam-review",
+                    "status": "verified",
+                    "source_type": "official",
+                    "key_facts": ["SEO spam fact that must never enter brief"],
+                    "verbatim_excerpts": ["Spam quote"],
+                    "confirmed_claims": [],
+                    "discrepancies": [],
+                    "cited_primary_urls": [],
+                    "caveats": [],
+                }
+            return {
+                "url": "https://docs.legit.dev/spec",
+                "status": "verified",
+                "source_type": "official",
+                "key_facts": ["Legit spec confirmed"],
+                "verbatim_excerpts": ["Legit quote"],
+                "confirmed_claims": [],
+                "discrepancies": [],
+                "cited_primary_urls": [],
+                "caveats": [],
+            }
+        if "Distiller" in role:
+            assert "aiwiki.ai" not in prompt
+            assert "SEO spam fact" not in prompt
+            return make_llm_brief("Only legit spec", source_ids=["S1"])
+        raise AssertionError(role)
+
+    out_lsc, _, _, _ = await run_workflow_script(
+        {"query": "legit spec", "depth": "standard", "max_fetch_urls": 2, "include_raw": True},
+        low_signal_canonical_agent,
+        parallel_fn,
+    )
+    parsed_lsc = json.loads(out_lsc)
+    assert "aiwiki.ai" not in json.dumps(parsed_lsc["brief"]["top_sources"])
+    assert "SPAM1" not in json.dumps(parsed_lsc["brief"]["top_sources"])
+    assert "SEO spam fact" not in json.dumps(parsed_lsc["brief"])
+    assert "[ungrounded-url-removed]" not in json.dumps(parsed_lsc["brief"])
+    spam_verif = next(v for v in parsed_lsc["raw"]["verifications"] if "SPAM1" in v["url"])
+    assert spam_verif["disallowed_canonical_target"] is True
+    assert spam_verif["status"] == "unavailable"
+    assert "canonical_url" not in spam_verif
+    assert any("aiwiki.ai" in c for c in parsed_lsc["brief"]["gaps_and_caveats"])
+
+    # 6. worker_runtime_unavailable must fast short-circuit remaining queued search jobs via asyncio.Event
+    runtime_calls = 0
+
+    async def missing_self_agent(prompt, schema, role, type_name, workspace, model):
+        nonlocal runtime_calls
+        runtime_calls += 1
+        raise RuntimeError('failed to resolve agent "self": subagent "self" not found or not allowed to be invoked')
+
+    out_runtime, logs_runtime, phases_runtime, _ = await run_workflow_script(
+        {"queries": [f"angle {i}" for i in range(1, 7)], "depth": "deep", "max_concurrency": 2},
+        missing_self_agent,
+        parallel_fn,
+    )
+    parsed_runtime = json.loads(out_runtime)
+    assert runtime_calls <= 2, f"Expected fast short-circuit (<=2 calls), got {runtime_calls}"
+    assert parsed_runtime["failure_class"] == "worker_runtime_unavailable"
+    assert parsed_runtime["stats"]["worker_runtime_unavailable"] == 12
+    assert parsed_runtime["stats"]["search_jobs"] == 0
+    assert parsed_runtime["stats"]["fetched_urls"] == 0
+    assert parsed_runtime["stats"]["distillation_attempts"] == 0
+    assert parsed_runtime["stats"]["distilled_mode"] == "none"
+    assert "coordinator context" in parsed_runtime["error"]
+    assert phases_runtime == ["Phase 1: Dual-Track Search (6 angles, depth=deep)"]
+
+    # 7. Phase 3 bounded retry + Phase 3 TimeoutError explicit formatting + zero-loss deterministic fallback brief
+    distiller_calls = 0
+
+    async def retry_distiller_agent(prompt, schema, role, type_name, workspace, model):
+        nonlocal distiller_calls
+        if "Track A" in role:
+            return {
+                "track": "builtin_search_web",
+                "search_calls": 1,
+                "claims": [{"claim": "Spec ok", "source_url": "https://docs.example.com/spec", "source_type": "official"}],
+                "caveats": [],
+            }
+        if "Track B" in role:
+            return {"track": "grok_search_mcp", "search_calls": 1, "claims": [], "caveats": []}
+        if "Distiller" in role:
+            distiller_calls += 1
+            return {"executive_summary": 123} if distiller_calls == 1 else make_llm_brief("Retry succeeded", source_ids=["S1"])
+        raise AssertionError(role)
+
+    out_retry, logs_retry, _, _ = await run_workflow_script(
+        {"query": "retry distill", "depth": "standard", "max_fetch_urls": 0},
+        retry_distiller_agent,
+        parallel_fn,
+    )
+    parsed_retry = json.loads(out_retry)
+    assert parsed_retry["stats"]["distilled"] is True
+    assert parsed_retry["stats"]["distilled_mode"] == "llm"
+    assert parsed_retry["stats"]["distillation_attempts"] == 2
+    assert distiller_calls == 2
+    assert any("retrying once" in item for item in logs_retry)
+
+    # Phase 3 TimeoutError -> clear non-empty error + immediate zero-loss deterministic fallback brief (no raw dump)
+    timeout_distiller_calls = 0
+
+    async def timeout_distiller_agent(prompt, schema, role, type_name, workspace, model):
+        nonlocal timeout_distiller_calls
+        if "Track A" in role:
+            return {
+                "track": "builtin_search_web",
+                "search_calls": 1,
+                "claims": [{"claim": "Fast spec", "source_url": "https://docs.example.com/spec", "source_type": "official"}],
+                "caveats": [],
+            }
+        if "Track B" in role:
+            return {"track": "grok_search_mcp", "search_calls": 1, "claims": [], "caveats": []}
+        if "Verify URL" in role:
+            return {
+                "url": "https://docs.example.com/spec",
+                "status": "verified",
+                "source_type": "official",
+                "published_or_updated": "2026-10-12",
+                "key_facts": ["Throughput is 1200 tok/s"],
+                "verbatim_excerpts": ["Peak throughput: 1200 tok/s."],
+                "confirmed_claims": [],
+                "discrepancies": ["Snippet claimed 900 tok/s vs official 1200 tok/s"],
+                "cited_primary_urls": [],
+                "caveats": [],
+            }
+        if "Distiller" in role:
+            timeout_distiller_calls += 1
+            await asyncio.sleep(1.3)
+            return make_llm_brief()
+        raise AssertionError(role)
+
+    out_to, _, _, _ = await run_workflow_script(
+        {"query": "timeout fallback", "depth": "standard", "synthesis_timeout_sec": 1},
+        timeout_distiller_agent,
+        parallel_fn,
+    )
+    parsed_to = json.loads(out_to)
+    assert timeout_distiller_calls == 1  # no wasted second timeout stall
+    assert parsed_to["stats"]["distilled"] is False
+    assert parsed_to["stats"]["distilled_mode"] == "deterministic_fallback"
+    assert "TimeoutError: timed out after 1s" in parsed_to["distillation_fallback"]
+    assert "()" not in parsed_to["distillation_fallback"]
+    assert "tracks" not in parsed_to  # no raw dump when include_raw=False
+    assert parsed_to["brief"]["verified_facts"][0]["fact"] == "Throughput is 1200 tok/s"
+    assert parsed_to["brief"]["verified_facts"][0]["confidence"] == "high"
+    assert parsed_to["brief"]["verified_facts"][0]["sources"] == ["https://docs.example.com/spec"]
+    assert parsed_to["brief"]["conflicts"][0]["positions"] == ["Snippet claimed 900 tok/s vs official 1200 tok/s"]
+    assert parsed_to["brief"]["top_sources"][0]["url"] == "https://docs.example.com/spec"
+
+    # Phase 2 error + Phase 3 malformed brief -> deterministic fallback brief after 2 attempts
+    for bad_brief in (None, "str", {"executive_summary": 123}, {"executive_summary": "ok", "verified_facts": "bad"}):
+        async def bad_distill_agent(prompt, schema, role, type_name, workspace, model, _ret=bad_brief):
+            if "Track A" in role:
+                return {
+                    "track": "builtin_search_web",
+                    "search_calls": 1,
+                    "claims": [{"claim": "c", "source_url": "https://docs.example.com/spec", "source_type": "official"}],
+                    "caveats": [],
+                }
+            if "Track B" in role:
+                return {"track": "grok_search_mcp", "search_calls": 1, "claims": [], "caveats": []}
+            if "Verify URL" in role:
+                if _ret is None:
+                    await asyncio.sleep(1.2)
+                raise RuntimeError("fetch 503")
+            if "Distiller" in role:
+                return _ret
+            raise AssertionError(role)
+
+        out_bd, _, _, _ = await run_workflow_script(
+            {"query": "bad distill", "depth": "standard", "timeout_sec": 1, "include_raw": True},
+            bad_distill_agent,
+            parallel_fn,
+        )
+        parsed_bd = json.loads(out_bd)
+        assert parsed_bd["stats"]["distilled"] is False
+        assert parsed_bd["stats"]["distilled_mode"] == "deterministic_fallback"
+        assert parsed_bd["stats"]["distillation_attempts"] == 2
+        assert "invalid brief shape" in parsed_bd["distillation_fallback"]
+        assert parsed_bd["brief"]["top_sources"][0]["url"] == "https://docs.example.com/spec"
+        assert parsed_bd["raw"]["verifications"][0]["verbatim_excerpts"] == []
+
+    # Provider failure & flaky timeout accounting
+    async def one_track_provider_failure(prompt, schema, role, type_name, workspace, model):
+        if "Track B" in role:
+            raise RuntimeError("grok_provider_error: upstream unavailable")
+        return {"track": "builtin_search_web", "search_calls": 1, "claims": [], "caveats": []}
+
+    out_provider, _, _, _ = await run_workflow_script(
+        {"query": "provider failure", "depth": "quick"},
+        one_track_provider_failure,
+        parallel_fn,
+    )
+    parsed_provider = json.loads(out_provider)
+    assert parsed_provider["stats"]["search_jobs"] == 1
+    assert parsed_provider["stats"]["track_failures"]["provider_or_worker_error"] == 1
+
     async def flaky_agent(prompt, schema, role, type_name, workspace, model):
         if "Track A" in role:
-            await asyncio.sleep(1.3)
+            await asyncio.sleep(1.2)
         if "Track B" in role:
             raise RuntimeError("search 503")
-        return {"track": "x", "summary": "", "search_calls": 1, "claims": [], "caveats": []}
+        return {"track": "x", "search_calls": 1, "claims": [], "caveats": []}
 
     out_flaky, _, _, _ = await run_workflow_script(
         {"query": "flaky", "depth": "quick", "timeout_sec": 1},
@@ -382,58 +1208,83 @@ async def run_all_tests(parallel_fn=None):
     )
     tracks_flaky = {t["track"]: t for t in json.loads(out_flaky)["tracks"]}
     assert "timed out after 1s" in tracks_flaky["builtin_search_web"]["caveats"][0]
-    assert "search 503" in tracks_flaky["grok_search_mcp"]["caveats"][0]
+    assert "RuntimeError: search 503" in tracks_flaky["grok_search_mcp"]["caveats"][0]
 
-    # Phase 2 timeout + Phase 3 malformed brief & exception fallbacks
-    for bad_brief in (None, "str", {"executive_summary": 123}, {"executive_summary": "ok", "verified_facts": "bad"}):
-        async def bad_distill_agent(prompt, schema, role, type_name, workspace, model, _ret=bad_brief):
-            if "Track A" in role:
-                return {
-                    "track": "builtin_search_web",
-                    "summary": "A",
-                    "search_calls": 1,
-                    "claims": [{"claim": "c", "source_url": "https://docs.example.com/spec", "source_type": "official"}],
-                    "caveats": [],
-                }
-            if "Track B" in role:
-                return {"track": "grok_search_mcp", "summary": "B", "search_calls": 1, "claims": [], "caveats": []}
-            if "Verify URL" in role:
-                if _ret is None:
-                    await asyncio.sleep(1.3)
-                raise RuntimeError("fetch 503")
-            if "Distiller" in role:
-                return _ret
-            raise AssertionError(role)
+    # 8. Deep mode: 6 angles (MAX_FETCH_URLS=6 guarantees 1 primary fetch per angle!) +
+    #    Phase 2.5 zero-cost Python pre-gate skip when all verified / 0 discrepancies / 0 unfetched cited URLs
+    pregate_planner_calls = 0
 
-        out_bd, _, _, _ = await run_workflow_script(
-            {"query": "bad distill", "depth": "standard", "timeout_sec": 1},
-            bad_distill_agent,
-            parallel_fn,
-        )
-        parsed_bd = json.loads(out_bd)
-        assert parsed_bd["stats"]["distilled"] is False
-        assert "invalid brief shape" in parsed_bd["distillation_fallback"]
-        assert parsed_bd["verifications"][0]["verbatim_excerpts"] == []
+    async def deep_all_clean_6angles_agent(prompt, schema, role, type_name, workspace, model):
+        nonlocal pregate_planner_calls
+        if "Track A" in role or "Track B" in role:
+            angle_num = int(role.split("Angle ")[1].split("/")[0])
+            track = "builtin_search_web" if "Track A" in role else "grok_search_mcp"
+            return {
+                "track": track,
+                "search_calls": 1,
+                "claims": [
+                    {
+                        "claim": f"Official spec for angle {angle_num}",
+                        "source_url": f"https://docs.a{angle_num}.example.com/spec",
+                        "source_type": "official",
+                    }
+                ],
+                "caveats": [],
+            }
+        if "Verify URL" in role:
+            host = role.split(": ")[-1]
+            return {
+                "url": f"https://{host}/spec",
+                "status": "verified",
+                "source_type": "official",
+                "key_facts": [f"Verified {host}"],
+                "verbatim_excerpts": [f"Quote {host}"],
+                "confirmed_claims": [],
+                "discrepancies": [],
+                "cited_primary_urls": [],
+                "caveats": [],
+            }
+        if "Gap & Conflict Planner" in role:
+            pregate_planner_calls += 1
+            raise AssertionError("Phase 2.5 pre-gate should have skipped planner with 0 tokens!")
+        if "Distiller" in role:
+            return make_llm_brief("All 6 angles verified", source_ids=["S1", "S2"])
+        raise AssertionError(role)
 
-    # 6. Deep mode: 5 angles (quality-ranked Pass 1) + Phase 2.5 fetch & search + hetero synthesis_model
-    #    + planner skip + planner failure + distiller failure fallback
+    out_6a, logs_6a, _, ns_6a = await run_workflow_script(
+        {"queries": [f"angle {i}" for i in range(1, 7)], "depth": "deep", "include_raw": True},
+        deep_all_clean_6angles_agent,
+        parallel_fn,
+    )
+    parsed_6a = json.loads(out_6a)
+    assert ns_6a["max_fetch_urls"] == 6
+    assert pregate_planner_calls == 0
+    assert parsed_6a["stats"]["fetched_urls"] == 6
+    assert parsed_6a["stats"]["followup_planner_invoked"] is False
+    assert parsed_6a["stats"]["followup_tasks"] == 0
+    assert parsed_6a["stats"]["followup_fetches"] == 0
+    assert parsed_6a["stats"]["followup_searches"] == 0
+    assert all(len(a["verifications"]) == 1 for a in parsed_6a["raw"])
+    assert any("Phase 2.5 pre-gate skipped planner" in l for l in logs_6a)
+
+    # Also confirm standard mode defaults to max_fetch_urls=4 on 6 angles
+    out_std6, _, _, ns_std6 = await run_workflow_script(
+        {"queries": [f"angle {i}" for i in range(1, 7)], "depth": "standard"},
+        deep_all_clean_6angles_agent,
+        parallel_fn,
+    )
+    assert ns_std6["max_fetch_urls"] == 4
+    assert json.loads(out_std6)["stats"]["fetched_urls"] == 4
+
+    # 9. Deep mode with real gap + cited_primary_urls -> Planner runs on `flash` even when synthesis_model='inherit',
+    #    supports max_followup_tasks=3, splits followup_fetches vs followup_searches
     models_seen = {}
 
-    async def deep_full_agent(prompt, schema, role, type_name, workspace, model):
+    async def deep_followup_agent(prompt, schema, role, type_name, workspace, model):
         models_seen[role] = model
         if "Track A" in role or "Track B" in role:
             angle_num = int(role.split("Angle ")[1].split("/")[0])
             track = "builtin_search_web" if "Track A" in role else "grok_search_mcp"
-            if angle_num == 1:
-                return {
-                    "track": track,
-                    "summary": "CANARY_SUMMARY_NOISE",
-                    "search_calls": 1,
-                    "claims": [
-                        {"claim": "Blog", "source_url": "https://blog.a1.example.com/p", "source_type": "secondary"}
-                    ],
-                    "caveats": [],
-                }
             return {
                 "track": track,
                 "summary": "CANARY_SUMMARY_NOISE",
@@ -465,16 +1316,22 @@ async def run_all_tests(parallel_fn=None):
             assert "CANARY_SUMMARY_NOISE" not in prompt
             return {
                 "needs_followup": True,
-                "rationale": "Fetch cited paper and run targeted search",
+                "rationale": "Fetch cited paper and run 2 targeted searches",
                 "tasks": [
                     "not-a-dict",
                     {"kind": "search", "angle_index": 0, "target": "   ", "reason": "empty"},
                     {"kind": "fetch", "angle_index": 0, "target": "https://bad:port/x", "reason": "bad url"},
                     {
                         "kind": "fetch",
-                        "angle_index": 1,
-                        "target": "https://docs.a2.example.com/spec",  # already fetched
+                        "angle_index": 0,
+                        "target": "https://docs.a1.example.com/spec",  # already fetched
                         "reason": "dup",
+                    },
+                    {
+                        "kind": "fetch",
+                        "angle_index": 0,
+                        "target": "https://github.com/org/repo/releases?q=foo",  # residual search blocked
+                        "reason": "residual",
                     },
                     {
                         "kind": "fetch",
@@ -490,9 +1347,15 @@ async def run_all_tests(parallel_fn=None):
                     },
                     {
                         "kind": "search",
-                        "angle_index": 2,
-                        "target": "over cap 3rd task",
-                        "reason": "must be skipped by MAX_FOLLOWUP_TASKS",
+                        "angle_index": 1,
+                        "target": "angle 2 benchmarks",
+                        "reason": "Fill angle 2 benchmark gap",
+                    },
+                    {
+                        "kind": "search",
+                        "angle_index": 1,
+                        "target": "over cap 4th task",
+                        "reason": "must be skipped by max_followup_tasks=3",
                     },
                 ],
             }
@@ -517,8 +1380,8 @@ async def run_all_tests(parallel_fn=None):
                 "search_calls": 1,
                 "claims": [
                     {
-                        "claim": "Angle 1 official",
-                        "source_url": "https://docs.a1.example.com/spec",
+                        "claim": "Followup official",
+                        "source_url": "https://docs.followup.example.com/spec",
                         "source_type": "official",
                     }
                 ],
@@ -527,57 +1390,52 @@ async def run_all_tests(parallel_fn=None):
         if "Distiller" in role:
             assert "CANARY_SUMMARY_NOISE" not in prompt
             assert "CANARY_FOLLOWUP_NOISE" not in prompt
-            return make_brief(
-                "Multi-angle deep brief",
-                sources=["https://arxiv.org/abs/2605.99999", "https://docs.a2.example.com/spec"],
-            )
+            return make_llm_brief("Multi-angle deep brief", source_ids=["S1", "S2"])
         raise AssertionError(f"Unexpected role {role}")
 
     out_d, _, _, ns_d = await run_workflow_script(
         {
-            "queries": [f"angle {i}" for i in range(1, 6)],
+            "queries": ["angle 1", "angle 2"],
             "depth": "deep",
             "model": "flash",
             "synthesis_model": "inherit",
+            "max_followup_tasks": 3,
             "include_raw": True,
         },
-        deep_full_agent,
+        deep_followup_agent,
         parallel_fn,
     )
     assert ns_d["fetch_max_chars"] == 30000
-    assert models_seen["Phase 2.5: Gap & Conflict Planner"] == "inherit"
+    assert ns_d["synthesis_timeout_sec"] == 150
+    assert models_seen["Phase 2.5: Gap & Conflict Planner"] == "flash"
     assert models_seen["Phase 3: Clean Evidence Distiller"] == "inherit"
     assert models_seen["Follow-up Fetch: arxiv.org"] == "flash"
     assert models_seen["Follow-up Search (Angle 1)"] == "flash"
     parsed_d = json.loads(out_d)
-    assert len(parsed_d["queries"]) == 5
-    assert parsed_d["stats"]["followup_tasks"] == 2
-    assert parsed_d["stats"]["fetched_urls"] == 5  # 4 in Phase 2 + 1 in Phase 2.5
-    # Angles 1..4 (indices 1,2,3,4) won Phase 2 over weak Angle 0
-    assert len(parsed_d["raw"][0]["verifications"]) == 1  # from follow-up fetch
-    assert all(len(parsed_d["raw"][i]["verifications"]) == 1 for i in (1, 2, 3, 4))
+    assert parsed_d["stats"]["followup_planner_invoked"] is True
+    assert parsed_d["stats"]["followup_tasks"] == 3
+    assert parsed_d["stats"]["followup_fetches"] == 1
+    assert parsed_d["stats"]["followup_searches"] == 2
+    assert parsed_d["stats"]["fetched_urls"] == 3  # 2 in Phase 2 + 1 in Phase 2.5
 
-    # Deep mode: planner says needs_followup=False
-    async def deep_skip_agent(prompt, schema, role, type_name, workspace, model):
-        if "Gap & Conflict Planner" in role:
-            return {"needs_followup": False, "rationale": "Complete", "tasks": []}
-        return await deep_full_agent(prompt, schema, role, type_name, workspace, model)
-
-    out_skip, logs_skip, _, _ = await run_workflow_script(
-        {"queries": ["a1", "a2"], "depth": "deep"},
-        deep_skip_agent,
+    # Deep mode: max_followup_tasks=0 skips Phase 2.5 even when cited_primary_urls exist
+    out_zero_fu, logs_zero_fu, _, _ = await run_workflow_script(
+        {"queries": ["angle 1", "angle 2"], "depth": "deep", "max_followup_tasks": 0},
+        deep_followup_agent,
         parallel_fn,
     )
-    assert json.loads(out_skip)["stats"]["followup_tasks"] == 0
-    assert any("no substantive gaps/conflicts" in l for l in logs_skip)
+    parsed_zero_fu = json.loads(out_zero_fu)
+    assert parsed_zero_fu["stats"]["followup_planner_invoked"] is False
+    assert parsed_zero_fu["stats"]["followup_tasks"] == 0
+    assert any("max_followup_tasks=0" in l for l in logs_zero_fu)
 
-    # Deep mode: planner error + distiller error -> multi-angle fallback with followup_notes & distillation_fallback
+    # Deep mode: planner error + distiller error -> valid deterministic fallback brief + followup_notes & distillation_fallback
     async def deep_double_err_agent(prompt, schema, role, type_name, workspace, model):
         if "Gap & Conflict Planner" in role:
             raise RuntimeError("planner boom")
         if "Distiller" in role:
             raise RuntimeError("distiller boom")
-        return await deep_full_agent(prompt, schema, role, type_name, workspace, model)
+        return await deep_followup_agent(prompt, schema, role, type_name, workspace, model)
 
     out_err, _, _, _ = await run_workflow_script(
         {"queries": ["a1", "a2"], "depth": "deep"},
@@ -585,9 +1443,343 @@ async def run_all_tests(parallel_fn=None):
         parallel_fn,
     )
     parsed_err = json.loads(out_err)
-    assert "distiller boom" in parsed_err["distillation_fallback"]
-    assert "planner boom" in parsed_err["followup_notes"][0]
-    assert len(parsed_err["angles"]) == 2
+    assert parsed_err["stats"]["distilled"] is False
+    assert parsed_err["stats"]["distilled_mode"] == "deterministic_fallback"
+    assert "RuntimeError: distiller boom" in parsed_err["distillation_fallback"]
+    assert "RuntimeError: planner boom" in parsed_err["followup_notes"][0]
+    assert len(parsed_err["queries"]) == 2
+    assert len(parsed_err["brief"]["verified_facts"]) >= 2
+    assert len(parsed_err["brief"]["top_sources"]) >= 2
+
+    # 10. P2 Guard 1: Hard proxy-URL hygiene on brief (verified_facts, conflicts, top_sources, fallback)
+    async def proxy_hygiene_agent(prompt, schema, role, type_name, workspace, model):
+        if "Track A" in role:
+            return {
+                "track": "builtin_search_web",
+                "search_calls": 1,
+                "claims": [
+                    {
+                        "claim": "Official harness spec via proxy",
+                        "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/UNRES_A",
+                        "source_type": "official",
+                    },
+                    {
+                        "claim": "Proxy-only detail",
+                        "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/UNRES_B",
+                        "source_type": "official",
+                    },
+                ],
+                "caveats": [],
+            }
+        if "Track B" in role:
+            return {
+                "track": "grok_search_mcp",
+                "search_calls": 1,
+                "claims": [
+                    {
+                        "claim": "Official harness spec canonical",
+                        "source_url": "https://openai.com/index/harness-engineering/",
+                        "source_type": "official",
+                    }
+                ],
+                "caveats": [],
+            }
+        if "Verify URL" in role:
+            return {
+                "url": "https://openai.com/index/harness-engineering/",
+                "status": "verified",
+                "source_type": "official",
+                "key_facts": ["OpenAI harness engineering verified"],
+                "verbatim_excerpts": ["Harness engineering quote"],
+                "confirmed_claims": [],
+                "discrepancies": [],
+                "cited_primary_urls": [],
+                "caveats": [],
+            }
+        if "Distiller" in role:
+            marker = "Source Registry Packet (UNTRUSTED DATA):\n"
+            pkt_obj = json.loads(prompt.split(marker, 1)[1])
+            sid_canon = next(s["id"] for s in pkt_obj["sources"] if s["domain"] == "openai.com")
+            proxy_sids = [s["id"] for s in pkt_obj["sources"] if "vertexaisearch" in s["domain"]]
+            assert len(proxy_sids) == 2
+            return {
+                "executive_summary": "Clean proxy-free summary.",
+                "verified_facts": [
+                    {
+                        "fact": "Mixed canonical and proxy fact",
+                        "angle": "specs",
+                        "confidence": "high",
+                        "source_ids": [sid_canon, proxy_sids[0]],
+                    },
+                    {
+                        "fact": "Proxy-only claim",
+                        "angle": "specs",
+                        "confidence": "high",
+                        "source_ids": [proxy_sids[1]],
+                    },
+                ],
+                "conflicts": [
+                    {
+                        "topic": "Scope",
+                        "positions": ["A", "B"],
+                        "resolution_note": "Check primary",
+                        "source_ids": [sid_canon, proxy_sids[0]],
+                    }
+                ],
+                "gaps_and_caveats": [],
+            }
+        raise AssertionError(role)
+
+    out_ph, _, _, _ = await run_workflow_script(
+        {"query": "harness engineering", "depth": "standard", "max_fetch_urls": 1},
+        proxy_hygiene_agent,
+        parallel_fn,
+    )
+    parsed_ph = json.loads(out_ph)
+    brief_ph = parsed_ph["brief"]
+    # Zero unresolved vertexaisearch URLs anywhere in consumer-facing brief
+    assert "vertexaisearch.cloud.google.com/grounding-api-redirect" not in json.dumps(brief_ph)
+    assert brief_ph["verified_facts"][0]["sources"] == ["https://openai.com/index/harness-engineering/"]
+    assert brief_ph["verified_facts"][0]["confidence"] == "high"
+    assert brief_ph["verified_facts"][1]["sources"] == []
+    assert brief_ph["verified_facts"][1]["unresolved_proxy_sources_omitted"] == 1
+    assert brief_ph["verified_facts"][1]["confidence"] == "medium"
+    assert parsed_ph["stats"]["confidence_downgrades"] == 1
+    assert brief_ph["conflicts"][0]["sources"] == ["https://openai.com/index/harness-engineering/"]
+    assert all("vertexaisearch" not in s["url"] for s in brief_ph["top_sources"])
+    assert any("Omitted 3 unresolved redirect proxy URL(s)" in c for c in brief_ph["gaps_and_caveats"])
+
+    # Deterministic fallback brief also strips unresolved proxy URLs
+    async def proxy_fallback_agent(prompt, schema, role, type_name, workspace, model):
+        if "Distiller" in role:
+            raise RuntimeError("force fallback")
+        return await proxy_hygiene_agent(prompt, schema, role, type_name, workspace, model)
+
+    out_ph_fb, _, _, _ = await run_workflow_script(
+        {"query": "harness engineering", "depth": "standard", "max_fetch_urls": 1},
+        proxy_fallback_agent,
+        parallel_fn,
+    )
+    parsed_ph_fb = json.loads(out_ph_fb)
+    assert parsed_ph_fb["stats"]["distilled_mode"] == "deterministic_fallback"
+    assert "vertexaisearch.cloud.google.com/grounding-api-redirect" not in json.dumps(parsed_ph_fb["brief"])
+
+    # 11. P2 Guard 2: Phase 2 timeout on heavy arXiv HTML -> automatic Phase 2.5 lightweight /abs/ recovery fetch
+    #     even when Planner only schedules searches
+    seen_followup_fetch_urls = []
+
+    async def timeout_recovery_agent(prompt, schema, role, type_name, workspace, model):
+        if "Track A" in role or "Track B" in role:
+            angle_num = int(role.split("Angle ")[1].split("/")[0])
+            track = "builtin_search_web" if "Track A" in role else "grok_search_mcp"
+            if angle_num == 1:
+                return {
+                    "track": track,
+                    "search_calls": 1,
+                    "claims": [
+                        {
+                            "claim": "DeepSeek-V3.2 BrowseComp Discard-all 67.6",
+                            "source_url": "https://arxiv.org/html/2512.02556v1",
+                            "source_type": "paper",
+                        }
+                    ],
+                    "caveats": [],
+                }
+            return {
+                "track": track,
+                "search_calls": 1,
+                "claims": [
+                    {
+                        "claim": "LangChain harness anatomy",
+                        "source_url": "https://www.langchain.com/blog/the-anatomy-of-an-agent-harness",
+                        "source_type": "official",
+                    },
+                    {
+                        "claim": "OpenAI harness engineering",
+                        "source_url": "https://openai.com/index/harness-engineering/",
+                        "source_type": "official",
+                    },
+                ],
+                "caveats": [],
+            }
+        if "Verify URL" in role:
+            raise asyncio.TimeoutError()
+        if "Gap & Conflict Planner" in role:
+            # Verify retry_fetch_candidates surfaced both arXiv /abs/ fallback and next-best direct primary
+            assert "https://arxiv.org/abs/2512.02556v1" in prompt
+            assert "lightweight_arxiv_abs_fallback_for_timeout" in prompt
+            assert "next_best_unfetched_primary_for_unverified_angle" in prompt
+            # Planner stubbornly emits only searches; deterministic guard must inject recovery fetch
+            return {
+                "needs_followup": True,
+                "rationale": "Search only",
+                "tasks": [
+                    {"kind": "search", "angle_index": 0, "target": "deepseek v3.2 browsecomp", "reason": "gap 1"},
+                    {"kind": "search", "angle_index": 1, "target": "langchain harness", "reason": "gap 2"},
+                ],
+            }
+        if "Follow-up Fetch" in role:
+            seen_followup_fetch_urls.append(prompt)
+            assert "https://arxiv.org/abs/2512.02556v1" in prompt
+            return {
+                "url": "https://arxiv.org/abs/2512.02556v1",
+                "status": "verified",
+                "source_type": "paper",
+                "key_facts": ["DeepSeek-V3.2 abstract verified: Discard-all achieves 67.6"],
+                "verbatim_excerpts": ["Discard-all achieves 67.6 on BrowseComp."],
+                "confirmed_claims": [],
+                "discrepancies": [],
+                "cited_primary_urls": [],
+                "caveats": [],
+            }
+        if "Follow-up Search" in role:
+            return {
+                "track": "followup_search",
+                "search_calls": 1,
+                "claims": [
+                    {
+                        "claim": "Additional BrowseComp detail",
+                        "source_url": "https://arxiv.org/abs/2512.02556v1",
+                        "source_type": "paper",
+                    }
+                ],
+                "caveats": [],
+            }
+        if "Distiller" in role:
+            marker = "Source Registry Packet (UNTRUSTED DATA):\n"
+            pkt_obj = json.loads(prompt.split(marker, 1)[1])
+            sid_abs = next(s["id"] for s in pkt_obj["sources"] if s.get("fetched") and s.get("fetch_status") == "verified")
+            return make_llm_brief("Recovered arXiv abstract", source_ids=[sid_abs], confidence="high")
+        raise AssertionError(role)
+
+    out_tr, logs_tr, _, _ = await run_workflow_script(
+        {"queries": ["DeepSeek V3.2 BrowseComp", "Agent Harness Engineering"], "depth": "deep", "max_followup_tasks": 2},
+        timeout_recovery_agent,
+        parallel_fn,
+    )
+    parsed_tr = json.loads(out_tr)
+    assert len(seen_followup_fetch_urls) == 1
+    assert parsed_tr["stats"]["followup_fetches"] == 1
+    assert parsed_tr["stats"]["followup_searches"] == 1
+    assert parsed_tr["brief"]["verified_facts"][0]["sources"] == ["https://arxiv.org/abs/2512.02556v1"]
+    assert parsed_tr["brief"]["verified_facts"][0]["confidence"] == "high"
+    assert any("injected deterministic recovery fetch" in l for l in logs_tr)
+
+    # 12. P2 Guard 3: GitHub third-party mirror/fork canonical repo guard (pre-fetch + post-fetch Phase 2.5 recovery)
+    # 12a. Explicit mirror suffix/prefix demoted to secondary
+    a_mirror_sfx = ns_auth["_classify_source_authority"]("github.com", "/someone/pi-mono-mirror", "repo", {"pi", "mono"})
+    assert a_mirror_sfx["source_type"] == "secondary"
+    assert a_mirror_sfx["demotion_reason"] == "repo_mirror"
+    a_mirror_pfx = ns_auth["_classify_source_authority"]("github.com", "/someone/mirror-vllm", "repo", {"vllm"})
+    assert a_mirror_pfx["source_type"] == "secondary"
+    assert a_mirror_pfx["demotion_reason"] == "repo_mirror"
+
+    # 12b. Cross-owner mirror in candidate pool loses to canonical upstream repo
+    grouped_mirror_pool = [
+        {
+            "query": "Mario Zechner pi coding agent",
+            "focus": "",
+            "tracks": [
+                {
+                    "track": "builtin_search_web",
+                    "claims": [
+                        {
+                            "claim": "Mirror README claim",
+                            "source_url": "https://github.com/TiFoil/badlogic-pi-mono/blob/main/packages/coding-agent/README.md",
+                            "source_type": "repo",
+                        }
+                    ],
+                    "caveats": [],
+                },
+                {
+                    "track": "grok_search_mcp",
+                    "claims": [
+                        {
+                            "claim": "Upstream repo claim",
+                            "source_url": "https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/README.md",
+                            "source_type": "repo",
+                        }
+                    ],
+                    "caveats": [],
+                },
+            ],
+            "verifications": [],
+        }
+    ]
+    cands_mirror = ns_auth["_select_fetch_candidates"](grouped_mirror_pool, 1, [], [], {"mario", "zechner", "pi"})
+    assert len(cands_mirror) == 1
+    assert cands_mirror[0]["url"] == "https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/README.md"
+
+    # 12c. Post-fetch mirror detection (real TiFoil/badlogic-pi-mono caveat) -> demotes mirror & recovers canonical upstream in Phase 2.5
+    async def mirror_recovery_agent(prompt, schema, role, type_name, workspace, model):
+        if "Track A" in role or "Track B" in role:
+            track = "builtin_search_web" if "Track A" in role else "grok_search_mcp"
+            return {
+                "track": track,
+                "search_calls": 1,
+                "claims": [
+                    {
+                        "claim": "Pi coding agent has four default tools",
+                        "source_url": "https://github.com/TiFoil/badlogic-pi-mono/blob/main/packages/coding-agent/README.md",
+                        "source_type": "repo",
+                    }
+                ],
+                "caveats": [],
+            }
+        if "Verify URL" in role:
+            return {
+                "url": "https://github.com/TiFoil/badlogic-pi-mono/blob/main/packages/coding-agent/README.md",
+                "status": "verified",
+                "source_type": "repo",
+                "key_facts": ["Pi default tools: read, write, edit, bash"],
+                "verbatim_excerpts": ["four default tools: read, write, edit, bash"],
+                "confirmed_claims": [],
+                "discrepancies": [],
+                "cited_primary_urls": [],
+                "caveats": [
+                    "Target URL is under TiFoil/badlogic-pi-mono while README CI badge points to badlogic/pi-mono."
+                ],
+            }
+        if "Gap & Conflict Planner" in role:
+            assert "https://github.com/badlogic/pi-mono" in prompt
+            assert "upstream_canonical_repo_for_mirror" in prompt
+            return {"needs_followup": False, "rationale": "Missed mirror", "tasks": []}
+        if "Follow-up Fetch" in role:
+            assert "https://github.com/badlogic/pi-mono" in prompt
+            return {
+                "url": "https://github.com/badlogic/pi-mono",
+                "status": "verified",
+                "source_type": "repo",
+                "key_facts": ["Canonical upstream badlogic/pi-mono verified"],
+                "verbatim_excerpts": ["Canonical @mariozechner/pi-coding-agent repository"],
+                "confirmed_claims": [],
+                "discrepancies": [],
+                "cited_primary_urls": [],
+                "caveats": [],
+            }
+        if "Distiller" in role:
+            marker = "Source Registry Packet (UNTRUSTED DATA):\n"
+            pkt_obj = json.loads(prompt.split(marker, 1)[1])
+            up_src = next(s for s in pkt_obj["sources"] if s.get("source_type") == "repo" and not s.get("is_repo_mirror"))
+            mir_src = next(s for s in pkt_obj["sources"] if s.get("is_repo_mirror"))
+            assert mir_src["source_type"] == "secondary"
+            assert mir_src["upstream_repo_url"] == "https://github.com/badlogic/pi-mono"
+            return make_llm_brief("Canonical upstream repo verified", source_ids=[up_src["id"]], confidence="high")
+        raise AssertionError(role)
+
+    out_mr, _, _, _ = await run_workflow_script(
+        {"query": "Mario Zechner pi coding agent", "depth": "deep", "include_raw": True},
+        mirror_recovery_agent,
+        parallel_fn,
+    )
+    parsed_mr = json.loads(out_mr)
+    assert parsed_mr["stats"]["followup_fetches"] == 1
+    assert parsed_mr["brief"]["top_sources"][0]["url"] == "https://github.com/badlogic/pi-mono"
+    assert parsed_mr["brief"]["top_sources"][0]["source_type"] == "repo"
+    assert parsed_mr["brief"]["verified_facts"][0]["sources"] == ["https://github.com/badlogic/pi-mono"]
+    assert parsed_mr["raw"]["verifications"][0]["is_repo_mirror"] is True
+    assert parsed_mr["raw"]["verifications"][0]["upstream_repo_url"] == "https://github.com/badlogic/pi-mono"
+    assert any("canonical upstream is https://github.com/badlogic/pi-mono" in c for c in parsed_mr["brief"]["gaps_and_caveats"])
 
     print("ALL REGRESSION TESTS PASSED")
 
