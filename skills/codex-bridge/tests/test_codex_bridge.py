@@ -403,6 +403,202 @@ class CodexBridgePhase1Tests(unittest.TestCase):
         self.assertEqual(sentinel["status"], "error")
         self.assertTrue(self.res_file.is_file())
 
+    def _write_fake_rollout(
+        self,
+        codex_home: Path,
+        session_id: str,
+        cwd: Path,
+        user_text: str,
+        agent_text: str,
+        mtime: float,
+    ) -> Path:
+        rdir = codex_home / "sessions" / "2026" / "12" / "02"
+        rdir.mkdir(parents=True, exist_ok=True)
+        rpath = rdir / f"rollout-2026-12-02T10-00-00-{session_id}.jsonl"
+        records = [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": session_id,
+                    "cwd": str(cwd),
+                    "originator": "codex_exec",
+                    "thread_source": "user",
+                },
+            },
+            {
+                "type": "event_msg",
+                "payload": {
+                    "type": "task_started",
+                    "turn_id": "turn-1",
+                    "turn_attribution": {"turn_trigger": "exec"},
+                },
+            },
+            {
+                "type": "event_msg",
+                "payload": {
+                    "type": "item_completed",
+                    "item": {"type": "UserMessage", "content": [{"text": user_text}]},
+                },
+            },
+            {
+                "type": "event_msg",
+                "payload": {
+                    "type": "task_complete",
+                    "turn_id": "turn-1",
+                    "last_agent_message": agent_text,
+                    "duration_ms": 120,
+                },
+            },
+        ]
+        rpath.write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
+            encoding="utf-8",
+        )
+        os.utime(rpath, (mtime, mtime))
+        return rpath
+
+    def test_list_and_inspect_cwd_filter(self) -> None:
+        codex_home = self.tmp_path / "codex_home"
+        proj_a = self.tmp_path / "project-a"
+        proj_a_sub = proj_a / "sub"
+        proj_b = self.tmp_path / "project-b"
+        proj_a.mkdir()
+        proj_a_sub.mkdir()
+        proj_b.mkdir()
+
+        sid_a_old = "aaaaaaaa-1111-2222-3333-444444444441"
+        sid_a_new = "aaaaaaaa-1111-2222-3333-444444444442"
+        sid_a_sub = "aaaaaaaa-1111-2222-3333-444444444443"
+        sid_b_newest = "bbbbbbbb-1111-2222-3333-444444444444"
+
+        self._write_fake_rollout(codex_home, sid_a_old, proj_a, "alpha topic", "alpha reply", 1700000100.0)
+        self._write_fake_rollout(codex_home, sid_a_new, proj_a, "beta topic", "beta reply", 1700000200.0)
+        self._write_fake_rollout(codex_home, sid_a_sub, proj_a_sub, "beta topic", "sub reply", 1700000250.0)
+        self._write_fake_rollout(codex_home, sid_b_newest, proj_b, "beta topic", "proj b reply", 1700000300.0)
+
+        # Exact normalized match: excludes subdirectory and sibling project,
+        # and skips full rollout parsing for non-matching cwds via header peek.
+        proj_a_with_slash = str(proj_a) + os.sep
+        if os.name == "nt":
+            proj_a_with_slash = proj_a_with_slash.upper()
+        with mock.patch.object(cb, "parse_rollout_file", wraps=cb.parse_rollout_file) as spy_parse:
+            found_a = cb.discover_sessions(codex_home, limit=10, cwd=proj_a_with_slash)
+        self.assertEqual([s["session_id"] for s in found_a], [sid_a_new, sid_a_old])
+        self.assertEqual(spy_parse.call_count, 2)
+
+        # Combined cwd + query filter.
+        found_a_alpha = cb.discover_sessions(codex_home, limit=10, query="alpha", cwd=str(proj_a))
+        self.assertEqual([s["session_id"] for s in found_a_alpha], [sid_a_old])
+
+        # Unmatched cwd returns empty list without full-parsing unrelated rollouts.
+        with mock.patch.object(cb, "parse_rollout_file", wraps=cb.parse_rollout_file) as spy_empty:
+            empty = cb.discover_sessions(codex_home, limit=10, cwd=str(self.tmp_path / "other"))
+        self.assertEqual(empty, [])
+        self.assertEqual(spy_empty.call_count, 0)
+
+        # resolve_thread("latest", cwd=proj_a) selects proj_a's newest, not proj_b's globally newer session.
+        resolved_latest = cb.resolve_thread(codex_home, "latest", cwd=str(proj_a))
+        self.assertEqual(resolved_latest["session_id"], sid_a_new)
+
+        # resolve_thread(keyword, cwd=proj_a) scopes keyword matching to proj_a.
+        resolved_kw = cb.resolve_thread(codex_home, "beta", cwd=str(proj_a))
+        self.assertEqual(resolved_kw["session_id"], sid_a_new)
+
+        # resolve_thread(UUID, cwd=...) enforces cwd match consistently (including uppercase UUIDs).
+        resolved_uuid_ok = cb.resolve_thread(codex_home, sid_a_old, cwd=str(proj_a))
+        self.assertEqual(resolved_uuid_ok["session_id"], sid_a_old)
+        resolved_uuid_upper = cb.resolve_thread(codex_home, sid_a_old.upper(), cwd=str(proj_a))
+        self.assertEqual(resolved_uuid_upper["session_id"], sid_a_old)
+        with self.assertRaises(RuntimeError) as ctx_uuid_mismatch:
+            cb.resolve_thread(codex_home, sid_b_newest, cwd=str(proj_a))
+        self.assertIn("does not match --cwd", str(ctx_uuid_mismatch.exception))
+        with self.assertRaises(RuntimeError) as ctx_uuid_upper_mismatch:
+            cb.resolve_thread(codex_home, sid_b_newest.upper(), cwd=str(proj_a))
+        self.assertIn("does not match --cwd", str(ctx_uuid_upper_mismatch.exception))
+
+        # Leading/trailing spaces in paths are preserved rather than stripped by _normalize_cwd.
+        leading_spaced = " " + str(proj_a)
+        self.assertNotEqual(cb._normalize_cwd(leading_spaced), cb._normalize_cwd(str(proj_a)))
+        self.assertEqual(cb.discover_sessions(codex_home, limit=10, cwd=leading_spaced), [])
+        with self.assertRaises(RuntimeError):
+            cb.resolve_thread(codex_home, sid_a_old, cwd=leading_spaced)
+        if os.name != "nt":
+            # Windows Win32 path resolution strips trailing spaces by OS design; POSIX preserves them.
+            trailing_spaced = str(proj_a) + " "
+            self.assertNotEqual(cb._normalize_cwd(trailing_spaced), cb._normalize_cwd(str(proj_a)))
+            self.assertEqual(cb.discover_sessions(codex_home, limit=10, cwd=trailing_spaced), [])
+            with self.assertRaises(RuntimeError):
+                cb.resolve_thread(codex_home, sid_a_old, cwd=trailing_spaced)
+
+        # Blank --cwd is rejected instead of silently disabling filtering.
+        for bad_cwd in ("", "   "):
+            with self.assertRaises(RuntimeError):
+                cb.discover_sessions(codex_home, limit=10, cwd=bad_cwd)
+            with self.assertRaises(RuntimeError):
+                cb.resolve_thread(codex_home, "latest", cwd=bad_cwd)
+            with self.assertRaises(RuntimeError):
+                cb.resolve_thread(codex_home, sid_a_new, cwd=bad_cwd)
+
+        with self.assertRaises(RuntimeError) as ctx_latest:
+            cb.resolve_thread(codex_home, "latest", cwd=str(self.tmp_path / "other"))
+        self.assertIn("for cwd", str(ctx_latest.exception))
+
+        with self.assertRaises(RuntimeError) as ctx_kw:
+            cb.resolve_thread(codex_home, "alpha", cwd=str(proj_b))
+        self.assertIn("for cwd", str(ctx_kw.exception))
+
+        # CLI list/inspect end-to-end with CODEX_HOME and relative "." cwd.
+        env = {**os.environ, "CODEX_HOME": str(codex_home)}
+        list_proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "codex_bridge.py"), "list", "--cwd", ".", "--json"],
+            cwd=str(proj_a),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(list_proc.returncode, 0, list_proc.stderr)
+        list_data = json.loads(list_proc.stdout)
+        self.assertEqual([s["session_id"] for s in list_data["sessions"]], [sid_a_new, sid_a_old])
+
+        insp_proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "codex_bridge.py"), "inspect", "--cwd", ".", "--thread", "latest", "--json"],
+            cwd=str(proj_a),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(insp_proc.returncode, 0, insp_proc.stderr)
+        insp_data = json.loads(insp_proc.stdout)
+        self.assertEqual(insp_data["session_id"], sid_a_new)
+
+        insp_mismatch = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "codex_bridge.py"), "inspect", "--cwd", ".", "--thread", sid_b_newest, "--json"],
+            cwd=str(proj_a),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(insp_mismatch.returncode, 1)
+        self.assertIn("does not match --cwd", insp_mismatch.stderr)
+
+        list_blank = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "codex_bridge.py"), "list", "--cwd", "   ", "--json"],
+            cwd=str(proj_a),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(list_blank.returncode, 1)
+        self.assertIn("non-empty", list_blank.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

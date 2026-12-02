@@ -101,9 +101,13 @@ Optional overrides: `--model <MODEL>`, `--mode auto|exec|queue`,
 
 ```text
 <BRIDGE_BIN> list --limit 10 --json
-<BRIDGE_BIN> inspect --thread <UUID|keyword|latest> --turns 3 --json
+<BRIDGE_BIN> list --cwd <WORKSPACE_DIR> --limit 10 --json
+<BRIDGE_BIN> inspect --cwd <WORKSPACE_DIR> --thread <UUID|keyword|latest> --turns 3 --json
 <BRIDGE_BIN> locate --json
 ```
+
+`--cwd` uses exact normalized working-directory matching (excluding
+subdirectories) and scopes `latest`, keyword, and UUID resolution consistently.
 
 ## Parsing Results (Deterministic Script Signals)
 
@@ -153,6 +157,23 @@ Before starting a multi-turn loop with Codex, establish:
 3. **Silent/minimal autonomy**: do not spam intermediate turns to the user;
    seamlessly advance rounds on completion and present a concise final
    synthesis once converged or blocked.
+
+### Post-Session Decision Distillation (Optional)
+
+Only after a discussion converges on a durable architectural choice, review
+conclusion, or root-cause finding (skip routine Q&A and intermediate turns):
+- **Git repository**: prefer integrating a concise decision note into the
+  project's existing documentation convention (e.g., `docs/decisions/`,
+  `docs/reviews/`, or `DECISIONS.md`). If no convention exists yet, confirm the
+  target path with the user first so read-only or external repositories remain
+  clean.
+- **Non-Git / local-only workspace**: keep the summary local (e.g., host-side
+  notes or artifacts) rather than creating repo-style doc directories.
+- **Content hygiene**: record **context, key trade-offs, final decision, and
+  rationale** only — never dump raw chat transcripts, local absolute paths,
+  `session_id`, `rollout_path`, or secrets/credentials. When full local replay
+  is needed later on the same machine, locate the session read-only via
+  `list --cwd <WORKSPACE_DIR>` and `inspect --cwd <WORKSPACE_DIR>`.
 
 ## Anti-Pattern Red Lines
 

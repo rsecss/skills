@@ -432,6 +432,56 @@ def _extract_content_text(content: Any) -> str:
     return "\n".join(parts)
 
 
+def _is_subagent_meta(meta: dict[str, Any]) -> bool:
+    return bool(
+        meta.get("parent_thread_id")
+        or (meta.get("thread_source") not in (None, "", "user"))
+        or (isinstance(meta.get("source"), dict) and "subagent" in meta["source"])
+    )
+
+
+def _extract_session_meta(obj: dict[str, Any]) -> dict[str, Any] | None:
+    if obj.get("type") != "session_meta":
+        return None
+    payload = obj.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    return {
+        "session_id": payload.get("id") or payload.get("session_id"),
+        "cwd": payload.get("cwd"),
+        "originator": payload.get("originator"),
+        "source": payload.get("source"),
+        "thread_source": payload.get("thread_source"),
+        "parent_thread_id": payload.get("parent_thread_id"),
+        "cli_version": payload.get("cli_version"),
+        "created_at": payload.get("timestamp") or obj.get("timestamp"),
+    }
+
+
+def _peek_rollout_meta(rollout_path: Path, max_lines: int = 20) -> dict[str, Any] | None:
+    """Fast header-only read of session_meta so cwd/subagent filters skip non-matching rollouts."""
+    try:
+        with rollout_path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, raw_line in enumerate(fh):
+                if idx >= max_lines:
+                    break
+                raw_line = raw_line.strip()
+                if not raw_line:
+                    continue
+                try:
+                    obj = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                meta = _extract_session_meta(obj)
+                if meta is not None:
+                    return {"meta": meta, "is_subagent": _is_subagent_meta(meta)}
+    except OSError:
+        return None
+    return None
+
+
 def parse_rollout_file(rollout_path: Path) -> dict[str, Any]:
     """Read-only summary and turn history extraction from a rollout JSONL file."""
     meta: dict[str, Any] = {}
@@ -459,16 +509,9 @@ def parse_rollout_file(rollout_path: Path) -> dict[str, Any]:
                 continue
 
             if rec_type == "session_meta" and not meta:
-                meta = {
-                    "session_id": payload.get("id") or payload.get("session_id"),
-                    "cwd": payload.get("cwd"),
-                    "originator": payload.get("originator"),
-                    "source": payload.get("source"),
-                    "thread_source": payload.get("thread_source"),
-                    "parent_thread_id": payload.get("parent_thread_id"),
-                    "cli_version": payload.get("cli_version"),
-                    "created_at": payload.get("timestamp") or obj.get("timestamp"),
-                }
+                extracted = _extract_session_meta(obj)
+                if extracted is not None:
+                    meta = extracted
             elif rec_type == "event_msg":
                 ev_type = payload.get("type")
                 turn_id = payload.get("turn_id")
@@ -556,11 +599,7 @@ def parse_rollout_file(rollout_path: Path) -> dict[str, Any]:
 
     stat = rollout_path.stat()
     mtime_iso = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z")
-    is_subagent = bool(
-        meta.get("parent_thread_id")
-        or (meta.get("thread_source") not in (None, "", "user"))
-        or (isinstance(meta.get("source"), dict) and "subagent" in meta["source"])
-    )
+    is_subagent = _is_subagent_meta(meta)
 
     return {
         "meta": meta,
@@ -618,20 +657,51 @@ def find_rollout_for_session(codex_home: Path, session_id: str) -> Path | None:
     sessions_dir = codex_home / "sessions"
     if not sessions_dir.is_dir():
         return None
-    matches = list(sessions_dir.rglob(f"rollout-*-{session_id}.jsonl"))
+    target_lower = session_id.lower()
+    matches = list(sessions_dir.rglob(f"rollout-*-{target_lower}.jsonl"))
+    if not matches:
+        matches = [
+            p
+            for p in sessions_dir.rglob("rollout-*.jsonl")
+            if (m := ROLLOUT_ID_RE.search(p.name)) and m.group(1).lower() == target_lower
+        ]
     if not matches:
         return None
     matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     return matches[0]
 
 
+def _normalize_cwd(raw_cwd: str) -> str:
+    """Normalize a working directory path for cross-platform exact matching."""
+    text = str(raw_cwd)
+    if not text.strip() or "\x00" in text:
+        raise RuntimeError("--cwd must be a non-empty valid directory path.")
+    expanded = Path(text).expanduser()
+    try:
+        resolved = expanded.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RuntimeError(f"Invalid --cwd path {raw_cwd!r}: {exc}") from exc
+    return os.path.normcase(os.path.normpath(str(resolved)))
+
+
+def _try_normalize_session_cwd(raw_cwd: Any) -> str | None:
+    if not isinstance(raw_cwd, str) or not raw_cwd.strip():
+        return None
+    try:
+        return _normalize_cwd(raw_cwd)
+    except RuntimeError:
+        return None
+
+
 def discover_sessions(
     codex_home: Path,
     limit: int = 15,
     query: str | None = None,
+    cwd: str | None = None,
     include_subagents: bool = False,
 ) -> list[dict[str, Any]]:
     """Merge session_index.jsonl and rollout files into a ranked session list."""
+    target_cwd = _normalize_cwd(cwd) if cwd is not None else None
     index_map = _read_session_index(codex_home)
     rollout_map = _scan_rollout_files(codex_home)
 
@@ -649,8 +719,8 @@ def discover_sessions(
 
     preliminary.sort(key=lambda item: item[0], reverse=True)
 
-    # Cap full JSONL parsing when scanning large histories unless filtering by query
-    scan_cap = len(preliminary) if query else max(limit * 4, 60)
+    # Cap full JSONL parsing when scanning large histories unless filtering by query or cwd
+    scan_cap = len(preliminary) if (query or target_cwd is not None) else max(limit * 4, 60)
     results: list[dict[str, Any]] = []
     q_lower = query.lower().strip() if query else None
 
@@ -661,10 +731,26 @@ def discover_sessions(
         else:
             name_hit = True
 
-        parsed = parse_rollout_file(rpath) if (rpath and rpath.is_file()) else None
+        has_rollout = bool(rpath and rpath.is_file())
+        if target_cwd is not None:
+            if not has_rollout:
+                continue
+            assert rpath is not None
+            peek = _peek_rollout_meta(rpath)
+            if peek is not None:
+                if peek["is_subagent"] and not include_subagents:
+                    continue
+                if _try_normalize_session_cwd(peek["meta"].get("cwd")) != target_cwd:
+                    continue
+
+        parsed = parse_rollout_file(rpath) if (has_rollout and rpath is not None) else None
         if parsed and parsed["is_subagent"] and not include_subagents:
             continue
         if not parsed and thread_name.lower() == "guardian review" and not include_subagents:
+            continue
+
+        session_cwd = parsed["meta"].get("cwd") if parsed else None
+        if target_cwd is not None and _try_normalize_session_cwd(session_cwd) != target_cwd:
             continue
 
         turns = parsed["turns"] if parsed else []
@@ -711,22 +797,43 @@ def resolve_thread(
     codex_home: Path,
     thread_spec: str,
     allow_aborted: bool = False,
+    cwd: str | None = None,
 ) -> dict[str, Any]:
     """Resolve a thread selector: UUID, 'latest', exact thread_name, or keyword."""
     spec = thread_spec.strip()
+    target_cwd = _normalize_cwd(cwd) if cwd is not None else None
     if UUID_RE.match(spec):
-        idx = _read_session_index(codex_home).get(spec)
+        spec_lower = spec.lower()
+        index_map = _read_session_index(codex_home)
+        idx = index_map.get(spec) or index_map.get(spec_lower)
+        if idx is None:
+            for k, v in index_map.items():
+                if k.lower() == spec_lower:
+                    idx = v
+                    break
         rpath = find_rollout_for_session(codex_home, spec)
         parsed = parse_rollout_file(rpath) if rpath else None
+        if target_cwd is not None:
+            session_cwd = parsed["meta"].get("cwd") if parsed else None
+            if _try_normalize_session_cwd(session_cwd) != target_cwd:
+                raise RuntimeError(
+                    f"Session {spec} does not match --cwd {cwd!r} "
+                    f"(session cwd: {session_cwd or 'unknown'})."
+                )
+        canonical_id = (
+            (parsed["meta"].get("session_id") if parsed else None)
+            or (idx.get("id") if idx else None)
+            or spec_lower
+        )
         return {
-            "session_id": spec,
+            "session_id": canonical_id,
             "thread_name": (idx.get("thread_name") if idx else None) or "(headless / unnamed)",
             "rollout_path": str(rpath) if rpath else None,
             "parsed": parsed,
         }
 
     if spec.lower() in ("latest", "last", "recent"):
-        sessions = discover_sessions(codex_home, limit=20, include_subagents=False)
+        sessions = discover_sessions(codex_home, limit=20, cwd=cwd, include_subagents=False)
         for sess in sessions:
             if not allow_aborted and sess["last_status"] == "turn_aborted":
                 continue
@@ -737,11 +844,15 @@ def resolve_thread(
                 "rollout_path": sess["rollout_path"],
                 "parsed": parse_rollout_file(rpath) if rpath and rpath.is_file() else None,
             }
-        raise RuntimeError("No eligible recent user session found (try --allow-aborted or pass an explicit UUID).")
+        cwd_hint = f" for cwd {cwd!r}" if cwd else ""
+        raise RuntimeError(
+            f"No eligible recent user session found{cwd_hint} (try --allow-aborted or pass an explicit UUID)."
+        )
 
-    matches = discover_sessions(codex_home, limit=15, query=spec, include_subagents=False)
+    matches = discover_sessions(codex_home, limit=15, query=spec, cwd=cwd, include_subagents=False)
     if not matches:
-        raise RuntimeError(f"No session matched selector: {spec!r}")
+        cwd_hint = f" for cwd {cwd!r}" if cwd else ""
+        raise RuntimeError(f"No session matched selector: {spec!r}{cwd_hint}")
 
     exact = [m for m in matches if m["thread_name"].lower() == spec.lower()]
     pool = exact if exact else matches
@@ -1708,6 +1819,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         codex_home=codex_home,
         limit=args.limit,
         query=args.query,
+        cwd=args.cwd,
         include_subagents=args.include_subagents,
     )
     if args.json:
@@ -1725,7 +1837,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 def cmd_inspect(args: argparse.Namespace) -> int:
     codex_home = get_codex_home()
-    resolved = resolve_thread(codex_home, args.thread, allow_aborted=True)
+    resolved = resolve_thread(codex_home, args.thread, allow_aborted=True, cwd=args.cwd)
     parsed = resolved["parsed"]
     turns = parsed["turns"][-args.turns :] if (parsed and args.turns > 0) else []
     payload = {
@@ -1999,12 +2111,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_list = sub.add_parser("list", help="List recent Codex sessions (index + headless rollouts).")
     p_list.add_argument("--limit", type=int, default=15)
     p_list.add_argument("--query", type=str, default=None, help="Filter by session id, title, cwd, or preview.")
+    p_list.add_argument("--cwd", type=str, default=None, help="Filter sessions by exact normalized working directory.")
     p_list.add_argument("--include-subagents", action="store_true", help="Include guardian_review/subagent threads.")
     p_list.add_argument("--json", action="store_true")
     p_list.set_defaults(func=cmd_list)
 
     p_insp = sub.add_parser("inspect", help="Inspect a session's rollout metadata and recent turns.")
     p_insp.add_argument("--thread", required=True, help="Session UUID, 'latest', or title keyword.")
+    p_insp.add_argument(
+        "--cwd",
+        type=str,
+        default=None,
+        help="Scope thread resolution (UUID, 'latest', or keyword) to this exact working directory.",
+    )
     p_insp.add_argument("--turns", type=int, default=3, help="Number of recent turns to display.")
     p_insp.add_argument("--json", action="store_true")
     p_insp.set_defaults(func=cmd_inspect)
