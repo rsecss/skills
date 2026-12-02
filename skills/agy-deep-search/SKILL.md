@@ -19,10 +19,10 @@ compatibility: >-
 # AGY Deep Search (Tier 3 Tiered Isolated Research)
 
 If your global `AGENTS.md` defines a tiered web search routing policy, follow
-it and use this skill **only** for **Tier 3** (daily single-hop and standard
-dual-track lookups stay on Tier 1 / Tier 2 outside this skill). Otherwise,
-activate it when multi-angle deep web research or context-isolated verification
-is needed.
+it and use this skill **only** for **Tier 3** (daily single-hop lookups,
+standard dual-track lookups, and single-site page discovery via
+`web_map` -> `web_fetch` stay outside this skill). Otherwise, activate it when
+multi-angle deep web research or context-isolated verification is needed.
 
 The skill checks for required worker capabilities and fails closed with fast
 short-circuiting when the AGY runtime cannot invoke `agent(type_name="self")`:
@@ -257,7 +257,11 @@ Phase 2.5 (`cited_primary_urls` + bounded gap/conflict follow-up).
 4. Main-session `web_fetch` is **normally unnecessary** in `standard` / `deep`
    modes. Only if a critical conflict remains unresolved or a key primary URL
    was unavailable, run at most **1** targeted `grok-search-rs` `web_fetch` in
-   the main session.
+   the main session. If Tier 3 only surfaced a site/docs root and missed a key
+   deep page, you may run at most **1** `grok-search-rs` `web_map` (small
+   `max_results`, treating returned URLs as candidates only) to locate the
+   exact page before that single `web_fetch`; if `web_map` fails or yields no
+   target page, fall back to search rather than retrying `web_map`.
 5. Synthesize the final reader-facing answer in **one coherent pass** (keep
    parallelism strictly inside retrieval/verification, never split report
    writing across fragmented agents) in the user's language with clickable
