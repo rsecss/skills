@@ -15,6 +15,7 @@ import pathlib
 SKILL_DIR = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT_PATH = SKILL_DIR / "scripts" / "dual_search.py"
 SKILL_PATH = SKILL_DIR / "SKILL.md"
+ARCH_PATH = SKILL_DIR / "references" / "architecture.md"
 TEST_PATH = pathlib.Path(__file__).resolve()
 SOURCE = SCRIPT_PATH.read_text(encoding="utf-8")
 
@@ -63,7 +64,7 @@ def make_llm_brief(summary="Clean summary", source_ids=None, confidence="high", 
 
 async def run_all_tests(parallel_fn=None):
     # 1. File encoding, EOL hygiene, and no duplicate top-level function definitions
-    for path in (SCRIPT_PATH, SKILL_PATH, TEST_PATH):
+    for path in (SCRIPT_PATH, SKILL_PATH, ARCH_PATH, TEST_PATH):
         raw = path.read_bytes()
         assert b"\r\n" not in raw, f"Expected LF only in {path}"
         assert not raw.startswith(b"\xef\xbb\xbf"), f"Unexpected BOM in {path}"
@@ -79,6 +80,12 @@ async def run_all_tests(parallel_fn=None):
     skill_text = SKILL_PATH.read_text(encoding="utf-8")
     assert "Output Hygiene Rule" in skill_text
     assert "Non-Responsibilities" in skill_text
+    assert "Orient-First" in skill_text
+    assert "straggler_grace_sec" in skill_text
+    assert "Unresolved" in skill_text
+    assert "fresh-eyes verification" in skill_text
+    assert "references/architecture.md" in skill_text
+    assert len(skill_text.encode("utf-8")) < 12000, "Keep SKILL.md concise via progressive disclosure"
 
     # 2. Exhaustive input validation (including v3 args)
     async def dummy_agent(**kwargs):
@@ -107,6 +114,8 @@ async def run_all_tests(parallel_fn=None):
         {"query": "ok", "timeout_sec": True},
         {"query": "ok", "synthesis_timeout_sec": 0},
         {"query": "ok", "synthesis_timeout_sec": True},
+        {"query": "ok", "straggler_grace_sec": -1},
+        {"query": "ok", "straggler_grace_sec": True},
         {"query": "ok", "max_concurrency": 0},
         {"query": "ok", "max_concurrency": False},
         {"query": "ok", "max_concurrency": 13},
@@ -1780,6 +1789,300 @@ async def run_all_tests(parallel_fn=None):
     assert parsed_mr["raw"]["verifications"][0]["is_repo_mirror"] is True
     assert parsed_mr["raw"]["verifications"][0]["upstream_repo_url"] == "https://github.com/badlogic/pi-mono"
     assert any("canonical upstream is https://github.com/badlogic/pi-mono" in c for c in parsed_mr["brief"]["gaps_and_caveats"])
+
+    # 13. Slow/high-thinking model adaptive defaults (inherit/pro tighten defaults; explicit overrides win)
+    async def fast_noop_agent(prompt, schema, role, type_name, workspace, model):
+        if "Track A" in role or "Track B" in role:
+            track = "builtin_search_web" if "Track A" in role else "grok_search_mcp"
+            return {"track": track, "search_calls": 1, "claims": [], "caveats": []}
+        if "Distiller" in role:
+            return make_llm_brief("Empty", source_ids=[])
+        raise AssertionError(role)
+
+    _, _, _, ns_slow = await run_workflow_script(
+        {"queries": [f"slow angle {i}" for i in range(1, 6)], "depth": "deep", "model": "inherit"},
+        fast_noop_agent,
+        parallel_fn,
+    )
+    assert ns_slow["max_concurrency"] == 2
+    assert ns_slow["max_fetch_urls"] == 3
+
+    _, _, _, ns_slow_override = await run_workflow_script(
+        {
+            "queries": [f"slow angle {i}" for i in range(1, 6)],
+            "depth": "deep",
+            "model": "pro",
+            "max_concurrency": 4,
+            "max_fetch_urls": 5,
+        },
+        fast_noop_agent,
+        parallel_fn,
+    )
+    assert ns_slow_override["max_concurrency"] == 4
+    assert ns_slow_override["max_fetch_urls"] == 5
+
+    # 14. Phase 2 strict partial/verified semantics + remaining_gaps -> Phase 2.5 pre-gate trigger
+    planner_saw_semantic_gaps = False
+
+    async def semantic_gap_agent(prompt, schema, role, type_name, workspace, model):
+        nonlocal planner_saw_semantic_gaps
+        if "Track A" in role or "Track B" in role:
+            track = "builtin_search_web" if "Track A" in role else "grok_search_mcp"
+            return {
+                "track": track,
+                "search_calls": 1,
+                "claims": [
+                    {
+                        "claim": "Official overview lists basic throughput",
+                        "source_url": "https://docs.example.org/overview",
+                        "source_type": "official",
+                    }
+                ],
+                "caveats": [],
+            }
+        if "Verify URL" in role:
+            assert "remaining_gaps" in prompt
+            assert "`partial`" in prompt
+            return {
+                "url": "https://docs.example.org/overview",
+                "status": "partial",
+                "source_type": "official",
+                "key_facts": ["Overview confirms v4 architecture"],
+                "verbatim_excerpts": ["v4 architecture uses zero-copy ring buffers"],
+                "confirmed_claims": ["Official overview lists basic throughput"],
+                "discrepancies": [],
+                "cited_primary_urls": [],
+                "remaining_gaps": [
+                    "Missing p99 latency under 64-concurrency load",
+                    "Missing enterprise pricing tier limits",
+                    "Third gap should be deterministically clamped",
+                ],
+                "caveats": ["Overview page omits benchmark tables"],
+            }
+        if "Gap & Conflict Planner" in role:
+            planner_saw_semantic_gaps = "semantic_gaps" in prompt and "Missing p99 latency" in prompt
+            return {"needs_followup": False, "rationale": "Verified gap logged", "tasks": []}
+        if "Distiller" in role:
+            return make_llm_brief("Overview verified with remaining focus gaps", source_ids=["S1"], confidence="high")
+        raise AssertionError(role)
+
+    out_sg, _, _, _ = await run_workflow_script(
+        {
+            "query": "example v4 benchmarks",
+            "focus": "p99 latency at 64 concurrency and pricing",
+            "depth": "deep",
+            "include_raw": True,
+        },
+        semantic_gap_agent,
+        parallel_fn,
+    )
+    parsed_sg = json.loads(out_sg)
+    assert planner_saw_semantic_gaps is True
+    assert parsed_sg["stats"]["followup_planner_invoked"] is True
+    assert len(parsed_sg["raw"]["verifications"][0]["remaining_gaps"]) == 2
+    assert any(
+        "missing focus details: Missing p99 latency under 64-concurrency load" in c
+        for c in parsed_sg["brief"]["gaps_and_caveats"]
+    )
+
+    # Also ensure even if a worker returns status='verified' with non-empty remaining_gaps,
+    # Phase 2.5 pre-gate still flags semantic_gaps and invokes planner.
+    sg_verif_check = ns_auth["_assess_followup_gaps"](
+        [
+            {
+                "query": "q",
+                "focus": "pricing",
+                "tracks": [],
+                "verifications": [
+                    {
+                        "url": "https://docs.example.org/spec",
+                        "status": "verified",
+                        "discrepancies": [],
+                        "cited_primary_urls": [],
+                        "remaining_gaps": ["Missing regional pricing"],
+                    }
+                ],
+            }
+        ],
+        {"docs.example.org/spec"},
+        [],
+        [],
+    )
+    assert sg_verif_check["needs_planner"] is True
+    assert sg_verif_check["semantic_gaps"] == [{"angle_index": 0, "gaps": ["Missing regional pricing"]}]
+
+    # 15. Straggler Stall Guard (Phase 1 & Phase 2 cancel stalled tail workers after grace window)
+    import time as _time
+
+    # 15a. Phase 1 straggler cancellation: 2 angles (4 jobs), 3 fast + 1 stalled 5s -> cancels after 1s grace
+    async def p1_straggler_agent(prompt, schema, role, type_name, workspace, model):
+        if "Angle 2/2" in role and "Track B" in role:
+            await asyncio.sleep(5.0)
+        track = "builtin_search_web" if "Track A" in role else "grok_search_mcp"
+        angle_num = 1 if "Angle 1/2" in role else 2
+        return {
+            "track": track,
+            "search_calls": 1,
+            "claims": [
+                {
+                    "claim": f"Fact from angle {angle_num} {track}",
+                    "source_url": f"https://docs.example.org/a{angle_num}/{track}",
+                    "source_type": "official",
+                }
+            ],
+            "caveats": [],
+        }
+
+    t0 = _time.monotonic()
+    out_p1s, logs_p1s, _, _ = await run_workflow_script(
+        {
+            "queries": ["alpha spec", "beta spec"],
+            "depth": "quick",
+            "timeout_sec": 5,
+            "straggler_grace_sec": 1,
+            "max_concurrency": 4,
+        },
+        p1_straggler_agent,
+        parallel_fn,
+    )
+    elapsed_p1s = _time.monotonic() - t0
+    parsed_p1s = json.loads(out_p1s)
+    assert elapsed_p1s < 3.5, f"Expected Phase 1 straggler guard to finish early, took {elapsed_p1s:.2f}s"
+    assert parsed_p1s["stats"]["straggler_cancelled"] == {"search": 1, "fetch": 0}
+    assert parsed_p1s["stats"]["track_failures"]["timeouts"] == 0
+    assert parsed_p1s["stats"]["search_jobs"] == 3
+    assert any("straggler_cancelled=1" in l for l in logs_p1s)
+    # Both angles retain at least one completed track with claims
+    assert all(any(t["claims"] for t in a["tracks"]) for a in parsed_p1s["angles"])
+
+    # 15b. Phase 2 straggler cancellation + Phase 2.5 planner handoff (3 URLs, 2 fast + 1 stalled 5s)
+    async def p2_straggler_agent(prompt, schema, role, type_name, workspace, model):
+        if "Track A" in role or "Track B" in role:
+            track = "builtin_search_web" if "Track A" in role else "grok_search_mcp"
+            idx = 1 if "Angle 1/3" in role else (2 if "Angle 2/3" in role else 3)
+            return {
+                "track": track,
+                "search_calls": 1,
+                "claims": [
+                    {
+                        "claim": f"Primary claim for angle {idx}",
+                        "source_url": f"https://docs.example.org/p2-a{idx}",
+                        "source_type": "official",
+                    }
+                ],
+                "caveats": [],
+            }
+        if "Verify URL" in role:
+            if "p2-a3" in prompt:
+                await asyncio.sleep(5.0)
+            url = (
+                "https://docs.example.org/p2-a1"
+                if "p2-a1" in prompt
+                else ("https://docs.example.org/p2-a2" if "p2-a2" in prompt else "https://docs.example.org/p2-a3")
+            )
+            return {
+                "url": url,
+                "status": "verified",
+                "source_type": "official",
+                "key_facts": [f"Verified {url}"],
+                "verbatim_excerpts": [f"Excerpt from {url}"],
+                "confirmed_claims": [],
+                "discrepancies": [],
+                "cited_primary_urls": [],
+                "caveats": [],
+            }
+        if "Gap & Conflict Planner" in role:
+            return {"needs_followup": False, "rationale": "Angle 3 straggler noted", "tasks": []}
+        if "Distiller" in role:
+            return make_llm_brief("Two verified, one straggler cancelled", source_ids=["S1", "S2"], confidence="high")
+        raise AssertionError(role)
+
+    t1 = _time.monotonic()
+    out_p2s, logs_p2s, _, _ = await run_workflow_script(
+        {
+            "queries": ["a1 spec", "a2 spec", "a3 spec"],
+            "depth": "deep",
+            "timeout_sec": 5,
+            "straggler_grace_sec": 1,
+            "max_concurrency": 4,
+        },
+        p2_straggler_agent,
+        parallel_fn,
+    )
+    elapsed_p2s = _time.monotonic() - t1
+    parsed_p2s = json.loads(out_p2s)
+    assert elapsed_p2s < 3.5, f"Expected Phase 2 straggler guard to finish early, took {elapsed_p2s:.2f}s"
+    assert parsed_p2s["stats"]["straggler_cancelled"] == {"search": 0, "fetch": 1}
+    assert parsed_p2s["stats"]["followup_planner_invoked"] is True
+    assert any("straggler_cancelled=1" in l for l in logs_p2s)
+
+    # 15c. straggler_grace_sec=0 disables straggler cancellation (waits for slow worker within timeout)
+    async def p1_no_guard_agent(prompt, schema, role, type_name, workspace, model):
+        if "Angle 2/2" in role and "Track B" in role:
+            await asyncio.sleep(0.25)
+        track = "builtin_search_web" if "Track A" in role else "grok_search_mcp"
+        return {
+            "track": track,
+            "search_calls": 1,
+            "claims": [{"claim": "All complete", "source_url": "https://docs.example.org/ok", "source_type": "official"}],
+            "caveats": [],
+        }
+
+    out_ng, _, _, _ = await run_workflow_script(
+        {
+            "queries": ["alpha", "beta"],
+            "depth": "quick",
+            "timeout_sec": 5,
+            "straggler_grace_sec": 0,
+        },
+        p1_no_guard_agent,
+        parallel_fn,
+    )
+    parsed_ng = json.loads(out_ng)
+    assert parsed_ng["stats"]["straggler_cancelled"] == {"search": 0, "fetch": 0}
+    assert parsed_ng["stats"]["search_jobs"] == 4
+
+    # 15d. Phase 1 full-angle coverage guard: quorum (4/6) reached on Angles 1-2 must NOT cancel Angle 3
+    # before at least one track of Angle 3 completes.
+    async def p1_angle_guard_agent(prompt, schema, role, type_name, workspace, model):
+        if "Angle 3/3" in role and "Track A" in role:
+            await asyncio.sleep(1.3)
+        elif "Angle 3/3" in role and "Track B" in role:
+            await asyncio.sleep(5.0)
+        track = "builtin_search_web" if "Track A" in role else "grok_search_mcp"
+        idx = 1 if "Angle 1/3" in role else (2 if "Angle 2/3" in role else 3)
+        return {
+            "track": track,
+            "search_calls": 1,
+            "claims": [
+                {
+                    "claim": f"Angle {idx} {track} claim",
+                    "source_url": f"https://docs.example.org/g{idx}/{track}",
+                    "source_type": "official",
+                }
+            ],
+            "caveats": [],
+        }
+
+    t2 = _time.monotonic()
+    out_ag, _, _, _ = await run_workflow_script(
+        {
+            "queries": ["g1", "g2", "g3"],
+            "depth": "quick",
+            "timeout_sec": 5,
+            "straggler_grace_sec": 1,
+            "max_concurrency": 6,
+        },
+        p1_angle_guard_agent,
+        parallel_fn,
+    )
+    elapsed_ag = _time.monotonic() - t2
+    parsed_ag = json.loads(out_ag)
+    assert elapsed_ag < 3.8, f"Expected Angle 3 Track B to be cancelled after Track A returned, took {elapsed_ag:.2f}s"
+    assert parsed_ag["stats"]["straggler_cancelled"] == {"search": 1, "fetch": 0}
+    assert parsed_ag["stats"]["search_jobs"] == 5
+    # Angle 3 Track A (1.3s > 1s grace) MUST have survived because Angle 3 had 0 coverage earlier.
+    assert any(t["claims"] for t in parsed_ag["angles"][2]["tracks"])
 
     print("ALL REGRESSION TESTS PASSED")
 

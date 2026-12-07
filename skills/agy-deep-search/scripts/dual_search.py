@@ -21,9 +21,12 @@ from urllib.parse import parse_qsl, urlencode, urlparse
 MAX_ANGLES = 6
 DEFAULT_TIMEOUT_SEC = 90
 DEFAULT_SYNTHESIS_MIN_TIMEOUT_SEC = 150
+DEFAULT_STRAGGLER_GRACE_SEC = 25
 DEFAULT_MAX_CONCURRENCY = 4
+DEFAULT_SLOW_MODEL_MAX_CONCURRENCY = 2
 MAX_FETCH_URLS = 6
 DEFAULT_STANDARD_MAX_FETCH_URLS = 4
+DEFAULT_SLOW_MODEL_MAX_FETCH_URLS = 3
 DEFAULT_SINGLE_FETCH_URLS = 2
 DEFAULT_STANDARD_FETCH_MAX_CHARS = 18000
 DEFAULT_DEEP_FETCH_MAX_CHARS = 30000
@@ -36,6 +39,9 @@ MAX_PHASE3_INPUT_BYTES = 28000
 MAX_VERBATIM_EXCERPTS = 3
 MAX_VERBATIM_EXCERPT_CHARS = 200
 MAX_VERBATIM_TOTAL_CHARS = 500
+MAX_REMAINING_GAPS = 2
+MAX_REMAINING_GAP_CHARS = 160
+SLOW_WORKER_MODELS = frozenset({"inherit", "pro"})
 
 # Stop before whitespace, ASCII brackets/quotes, and CJK/fullwidth punctuation
 # so URLs embedded in Chinese prose (e.g. `https://example.com/a，`) match cleanly.
@@ -1237,6 +1243,7 @@ exclude_domains = _normalize_domains(args.get("exclude_domains"), "exclude_domai
 
 worker_model = _parse_model_arg(args.get("model"), "model", "flash")
 synthesis_model = _parse_model_arg(args.get("synthesis_model"), "synthesis_model", worker_model)
+is_slow_worker_model = worker_model.lower() in SLOW_WORKER_MODELS
 timeout_sec = _parse_int(args.get("timeout_sec"), "timeout_sec", default=DEFAULT_TIMEOUT_SEC, min_value=1)
 synthesis_timeout_sec = _parse_int(
     args.get("synthesis_timeout_sec"),
@@ -1244,10 +1251,20 @@ synthesis_timeout_sec = _parse_int(
     default=max(timeout_sec, DEFAULT_SYNTHESIS_MIN_TIMEOUT_SEC),
     min_value=1,
 )
+straggler_grace_sec = _parse_int(
+    args.get("straggler_grace_sec"),
+    "straggler_grace_sec",
+    default=min(DEFAULT_STRAGGLER_GRACE_SEC, timeout_sec),
+    min_value=0,
+)
+effective_straggler_grace_sec = min(straggler_grace_sec, timeout_sec)
+default_max_concurrency = (
+    DEFAULT_SLOW_MODEL_MAX_CONCURRENCY if is_slow_worker_model else DEFAULT_MAX_CONCURRENCY
+)
 max_concurrency = _parse_int(
     args.get("max_concurrency"),
     "max_concurrency",
-    default=DEFAULT_MAX_CONCURRENCY,
+    default=default_max_concurrency,
     min_value=1,
     max_value=MAX_ANGLES * 2,
 )
@@ -1263,6 +1280,8 @@ if depth == "quick":
     default_fetch_urls = 0
 elif is_multi_mode:
     cap = MAX_FETCH_URLS if depth == "deep" else DEFAULT_STANDARD_MAX_FETCH_URLS
+    if is_slow_worker_model:
+        cap = min(cap, DEFAULT_SLOW_MODEL_MAX_FETCH_URLS)
     default_fetch_urls = min(len(angles), cap)
 else:
     default_fetch_urls = DEFAULT_SINGLE_FETCH_URLS
@@ -1360,6 +1379,12 @@ VERIFY_SCHEMA = {
             "type": "array",
             "items": {"type": "string"},
             "description": "Up to 2 primary/official/paper/repo URLs referenced in the page that hold deeper evidence",
+        },
+        "remaining_gaps": {
+            "type": "array",
+            "maxItems": MAX_REMAINING_GAPS,
+            "items": {"type": "string", "maxLength": MAX_REMAINING_GAP_CHARS},
+            "description": "Up to 2 concise missing focus criteria not answered by this page (empty if fully answered)",
         },
         "caveats": {"type": "array", "items": {"type": "string"}},
     },
@@ -1590,6 +1615,9 @@ async def run_search_job(spec):
 
     # Acquire semaphore before starting per-job timeout so queue wait is not counted as execution time.
     async with sem:
+        on_start = spec.get("_on_start")
+        if callable(on_start):
+            on_start()
         if runtime_unavailable_event.is_set():
             return {
                 "angle_index": spec["angle_index"],
@@ -1662,7 +1690,14 @@ def _build_verify_spec(angle_index, query_text, focus_text, url, host, source_ty
             "(empty list if none), optionally list up to 2 deeper primary/official/paper/repo URLs cited "
             "inside the page in `cited_primary_urls`, and report any paywall/anti-bot/truncation issues "
             "in `caveats`.\n"
-            "- Never fabricate facts or quotes. If fetch fails or is blocked, set status='unavailable'.\n"
+            "- Set `status` strictly:\n"
+            "  * `verified`: ONLY when the fetched page directly answers the core query AND focus criteria "
+            "(leave `remaining_gaps` empty).\n"
+            "  * `partial`: when the page is readable and useful, but truncated, gated, or missing critical "
+            "focus criteria — record up to 2 concise missing criteria in `remaining_gaps`.\n"
+            "  * `contradicted`: when the page directly contradicts prior claims (detail in `discrepancies`).\n"
+            "  * `unavailable`: when fetch fails, is blocked, or returns unusable content.\n"
+            "- Never fabricate facts or quotes.\n"
             f"- Immediately call `finish` with the required JSON schema using url={json.dumps(url, ensure_ascii=False)} "
             f"{source_type_hint}."
         ),
@@ -1744,6 +1779,7 @@ def _normalize_verification_result(result, requested_url, default_source_type, q
             out["confirmed_claims"] = []
             out["discrepancies"] = []
             out["cited_primary_urls"] = []
+            out["remaining_gaps"] = []
             cavs = [c for c in (out.get("caveats") or []) if isinstance(c, str) and c.strip()]
             cavs.append(f"Resolved landing URL blocked by domain/noise gate ({canon_host})")
             out["caveats"] = cavs
@@ -1778,7 +1814,142 @@ def _normalize_verification_result(result, requested_url, default_source_type, q
         st = str(out.get("source_type") or default_source_type or "secondary").strip().lower()
         out["source_type"] = st if st in SOURCE_TYPE_PRIORITY else "secondary"
 
+    if not out.get("disallowed_canonical_target"):
+        raw_gaps = out.get("remaining_gaps")
+        if isinstance(raw_gaps, list):
+            clean_gaps = []
+            for g in raw_gaps:
+                if not isinstance(g, str):
+                    continue
+                cg = _truncate_text(" ".join(g.split()).strip(), MAX_REMAINING_GAP_CHARS)
+                if cg and cg not in clean_gaps:
+                    clean_gaps.append(cg)
+                if len(clean_gaps) >= MAX_REMAINING_GAPS:
+                    break
+            out["remaining_gaps"] = clean_gaps
+        else:
+            out.pop("remaining_gaps", None)
+
     return out
+
+
+def _make_straggler_search_result(spec, grace_sec):
+    return {
+        "angle_index": spec["angle_index"],
+        "result": {
+            "track": spec["name"],
+            "summary": "",
+            "search_calls": 0,
+            "claims": [],
+            "caveats": [
+                f"Track cancelled after {grace_sec}s straggler grace window (majority completed)"
+            ],
+            "straggler_cancelled": True,
+        },
+    }
+
+
+def _make_straggler_verify_result(spec, grace_sec):
+    norm = _normalize_verification_result(
+        {
+            "url": spec["url"],
+            "status": "unavailable",
+            "source_type": spec["source_type"],
+            "key_facts": [],
+            "verbatim_excerpts": [],
+            "confirmed_claims": [],
+            "discrepancies": [],
+            "caveats": [
+                f"Fetch verification cancelled after {grace_sec}s straggler grace window (majority completed)"
+            ],
+        },
+        spec["url"],
+        spec["source_type"],
+        query_tokens,
+        include_domains,
+        exclude_domains,
+    )
+    norm["straggler_cancelled"] = True
+    return {"angle_index": spec["angle_index"], "result": norm}
+
+
+async def _run_parallel_with_straggler_guard(
+    jobs,
+    worker_fn,
+    make_cancelled_result,
+    grace_sec,
+    require_all_angles=False,
+):
+    """Run jobs concurrently and cancel stalled stragglers once a started majority finishes."""
+    if not jobs:
+        return []
+    if grace_sec <= 0 or len(jobs) < 3:
+        return await parallel(jobs, worker_fn)
+
+    started_indices = set()
+    completed_indices = set()
+    covered_angles = set()
+    all_angles = {spec["angle_index"] for spec in jobs} if require_all_angles else set()
+    quorum_count = max(2, int(len(jobs) * 0.75))
+
+    results = [None] * len(jobs)
+    task_to_idx = {}
+    for idx, spec in enumerate(jobs):
+        run_spec = dict(spec)
+        run_spec["_on_start"] = lambda i=idx: started_indices.add(i)
+        task = asyncio.create_task(worker_fn(run_spec))
+        task_to_idx[task] = idx
+
+    pending = set(task_to_idx.keys())
+    grace_deadline = None
+
+    while pending:
+        if grace_deadline is None:
+            quorum_met = len(completed_indices) >= quorum_count
+            angles_ok = (
+                not require_all_angles
+                or runtime_unavailable_event.is_set()
+                or covered_angles >= all_angles
+            )
+            all_pending_started = all(task_to_idx[t] in started_indices for t in pending)
+            if quorum_met and angles_ok and all_pending_started:
+                grace_deadline = time.monotonic() + grace_sec
+
+        if grace_deadline is not None:
+            remaining = grace_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            wait_timeout = remaining
+        elif len(completed_indices) >= quorum_count:
+            # Wait briefly for queued workers to acquire the concurrency semaphore before starting grace.
+            wait_timeout = 0.05
+        else:
+            wait_timeout = None
+
+        done, pending = await asyncio.wait(
+            pending,
+            timeout=wait_timeout,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for t in done:
+            idx = task_to_idx[t]
+            results[idx] = t.result()
+            completed_indices.add(idx)
+            if require_all_angles:
+                covered_angles.add(jobs[idx]["angle_index"])
+
+        if not done and grace_deadline is not None and time.monotonic() >= grace_deadline:
+            break
+
+    if pending:
+        for t in pending:
+            t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        for t in pending:
+            idx = task_to_idx[t]
+            results[idx] = make_cancelled_result(jobs[idx], grace_sec)
+
+    return results
 
 
 async def run_verify_job(spec):
@@ -1793,6 +1964,9 @@ async def run_verify_job(spec):
         )
 
     async with sem:
+        on_start = spec.get("_on_start")
+        if callable(on_start):
+            on_start()
         try:
             raw_res = await asyncio.wait_for(_invoke(), timeout=timeout_sec)
             result = _normalize_verification_result(
@@ -1844,7 +2018,13 @@ async def run_verify_job(spec):
 
 # --- Phase 1: Dual-Track Parallel Search ---
 phase(f"Phase 1: Dual-Track Search ({total_angles} angle{'s' if total_angles > 1 else ''}, depth={depth})")
-raw_search_results = await parallel(search_jobs, run_search_job)
+raw_search_results = await _run_parallel_with_straggler_guard(
+    search_jobs,
+    run_search_job,
+    _make_straggler_search_result,
+    effective_straggler_grace_sec,
+    require_all_angles=True,
+)
 
 grouped = [
     {"query": angle["query"], "focus": angle["focus"], "tracks": [], "verifications": []}
@@ -1871,14 +2051,19 @@ noise_dropped = (
 )
 successful_phase1_jobs = sum(
     not item["result"].get("failure_class")
+    and not item["result"].get("straggler_cancelled")
     and not any("timed out after" in caveat for caveat in item["result"].get("caveats", []))
     for item in raw_search_results
+)
+phase1_straggler_cancelled = sum(
+    bool(item["result"].get("straggler_cancelled")) for item in raw_search_results
 )
 log(
     f"Phase 1 completed {successful_phase1_jobs} successful worker result(s) "
     f"across {total_angles} angle(s) (worker_runtime_unavailable={runtime_unavailable_count}, "
-    f"noise_dropped={noise_dropped}, strict_primary={strict_primary}, "
-    f"max_concurrency={max_concurrency}, timeout_sec={timeout_sec})"
+    f"straggler_cancelled={phase1_straggler_cancelled}, noise_dropped={noise_dropped}, "
+    f"strict_primary={strict_primary}, max_concurrency={max_concurrency}, "
+    f"timeout_sec={timeout_sec}, straggler_grace_sec={effective_straggler_grace_sec})"
 )
 
 # --- Phase 2: Primary-Source Verification ---
@@ -1915,17 +2100,27 @@ if selected_candidates:
         )
 
     phase(f"Phase 2: Primary-Source Verification ({len(verify_jobs)} URL{'s' if len(verify_jobs) > 1 else ''})")
-    raw_verify_results = await parallel(verify_jobs, run_verify_job)
+    raw_verify_results = await _run_parallel_with_straggler_guard(
+        verify_jobs,
+        run_verify_job,
+        _make_straggler_verify_result,
+        effective_straggler_grace_sec,
+        require_all_angles=False,
+    )
     fetched_job_count += len(raw_verify_results)
+    phase2_straggler_cancelled = 0
     for item in raw_verify_results:
         verif = item["result"]
+        if verif.get("straggler_cancelled"):
+            phase2_straggler_cancelled += 1
         grouped[item["angle_index"]]["verifications"].append(verif)
         canon_parsed = _canonicalize_url(verif.get("canonical_url"))
         if canon_parsed is not None:
             fetched_url_keys.add(canon_parsed[0])
     log(
         f"Phase 2 completed {len(raw_verify_results)} web_fetch verification job(s) "
-        f"(max_fetch_urls={max_fetch_urls}, fetch_max_chars={fetch_max_chars})"
+        f"(straggler_cancelled={phase2_straggler_cancelled}, max_fetch_urls={max_fetch_urls}, "
+        f"fetch_max_chars={fetch_max_chars})"
     )
 elif max_fetch_urls == 0:
     log(f"Phase 2 skipped (max_fetch_urls=0, depth={depth})")
@@ -1966,6 +2161,7 @@ def _assess_followup_gaps(grouped_angles, seen_fetched_keys, inc_domains, exc_do
     discrepancy_count = 0
     unfetched_cited_urls = []
     retry_fetch_candidates = []
+    semantic_gaps = []
     seen_cited = set()
     seen_retry = set()
     seen_repo_slugs = _collect_repo_slugs(grouped_angles)
@@ -2005,6 +2201,12 @@ def _assess_followup_gaps(grouped_angles, seen_fetched_keys, inc_domains, exc_do
             discs = v.get("discrepancies")
             if isinstance(discs, list):
                 discrepancy_count += sum(1 for d in discs if isinstance(d, str) and d.strip())
+
+            rem_gaps = v.get("remaining_gaps")
+            if isinstance(rem_gaps, list):
+                clean_rem_gaps = [g.strip() for g in rem_gaps if isinstance(g, str) and g.strip()]
+                if clean_rem_gaps:
+                    semantic_gaps.append({"angle_index": angle_idx, "gaps": clean_rem_gaps})
 
             if v.get("upstream_repo_url"):
                 _add_retry_candidate(
@@ -2105,7 +2307,11 @@ def _assess_followup_gaps(grouped_angles, seen_fetched_keys, inc_domains, exc_do
     ]
 
     needs_planner = bool(
-        unverified_angles or discrepancy_count > 0 or unfetched_cited_urls or public_retry_candidates
+        unverified_angles
+        or discrepancy_count > 0
+        or unfetched_cited_urls
+        or public_retry_candidates
+        or semantic_gaps
     )
     return {
         "needs_planner": needs_planner,
@@ -2113,6 +2319,7 @@ def _assess_followup_gaps(grouped_angles, seen_fetched_keys, inc_domains, exc_do
         "discrepancy_count": discrepancy_count,
         "unfetched_cited_urls": unfetched_cited_urls,
         "retry_fetch_candidates": public_retry_candidates,
+        "semantic_gaps": semantic_gaps,
     }
 
 
@@ -2483,7 +2690,15 @@ def _build_runtime_caveats(grouped_angles, f_notes, fetch_cap):
                 low = cav.lower()
                 if any(
                     marker in low
-                    for marker in ("timed out", "failed:", "unavailable", "fallback", "grok_provider_error", "relaxed")
+                    for marker in (
+                        "timed out",
+                        "cancelled after",
+                        "failed:",
+                        "unavailable",
+                        "fallback",
+                        "grok_provider_error",
+                        "relaxed",
+                    )
                 ):
                     label = f"{prefix} [{tname}] {cav}" if prefix else f"[{tname}] {cav}"
                     _add(label)
@@ -2509,7 +2724,14 @@ def _build_runtime_caveats(grouped_angles, f_notes, fetch_cap):
                 )
                 _add(msg)
             elif status == "partial":
-                _add(f"Partial full-page verification for {safe_url_label}; some sections may be truncated or gated")
+                rem_gaps = [g for g in (v.get("remaining_gaps") or []) if isinstance(g, str) and g.strip()]
+                if rem_gaps:
+                    _add(
+                        f"Partial full-page verification for {safe_url_label}; "
+                        f"missing focus details: {'; '.join(rem_gaps)}"
+                    )
+                else:
+                    _add(f"Partial full-page verification for {safe_url_label}; some sections may be truncated or gated")
             if v.get("is_redirect_proxy"):
                 _add(f"Canonical landing URL could not be resolved for redirect proxy ({disp_host or 'unknown'})")
             if v.get("is_repo_mirror") and v.get("upstream_repo_url"):
@@ -3366,6 +3588,18 @@ stats = {
         "timeouts": sum(
             any("timed out after" in caveat for caveat in item["result"].get("caveats", []))
             for item in raw_search_results
+        ),
+    },
+    "straggler_cancelled": {
+        "search": sum(
+            bool(item["result"].get("straggler_cancelled"))
+            for item in raw_search_results
+        ),
+        "fetch": sum(
+            bool(v.get("straggler_cancelled"))
+            for a in grouped
+            for v in a.get("verifications", [])
+            if isinstance(v, dict)
         ),
     },
     "provider_fallback_events_reported_by_search_tool": sum(
