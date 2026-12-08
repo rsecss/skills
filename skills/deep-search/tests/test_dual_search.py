@@ -1,4 +1,4 @@
-"""Comprehensive offline regression test suite for skills/agy-deep-search/scripts/dual_search.py (v3).
+"""Comprehensive offline regression test suite for skills/deep-search (v3).
 
 Zero external dependencies; runs either via standard Python (`asyncio.run`) or
 inside AGY's `run_workflow` runtime by passing AGY's real `parallel` primitive
@@ -8,16 +8,23 @@ to `await run_all_tests(parallel)`.
 import ast
 import asyncio
 import contextlib
+import importlib.util
 import io
 import json
+import os
 import pathlib
+import subprocess
+import sys
+import tempfile
 
 SKILL_DIR = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT_PATH = SKILL_DIR / "scripts" / "dual_search.py"
+CORE_PATH = SKILL_DIR / "scripts" / "research_core.py"
 SKILL_PATH = SKILL_DIR / "SKILL.md"
 ARCH_PATH = SKILL_DIR / "references" / "architecture.md"
 TEST_PATH = pathlib.Path(__file__).resolve()
 SOURCE = SCRIPT_PATH.read_text(encoding="utf-8")
+CORE_SOURCE = CORE_PATH.read_text(encoding="utf-8")
 
 
 async def _default_parallel(items, fn):
@@ -64,18 +71,19 @@ def make_llm_brief(summary="Clean summary", source_ids=None, confidence="high", 
 
 async def run_all_tests(parallel_fn=None):
     # 1. File encoding, EOL hygiene, and no duplicate top-level function definitions
-    for path in (SCRIPT_PATH, SKILL_PATH, ARCH_PATH, TEST_PATH):
+    for path in (SCRIPT_PATH, CORE_PATH, SKILL_PATH, ARCH_PATH, TEST_PATH):
         raw = path.read_bytes()
         assert b"\r\n" not in raw, f"Expected LF only in {path}"
         assert not raw.startswith(b"\xef\xbb\xbf"), f"Unexpected BOM in {path}"
 
-    tree = ast.parse(SOURCE)
-    top_func_names = [
-        node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ]
-    assert len(top_func_names) == len(set(top_func_names)), (
-        f"Duplicate top-level function definition found: {top_func_names}"
-    )
+    for label, src_text in (("dual_search.py", SOURCE), ("research_core.py", CORE_SOURCE)):
+        tree = ast.parse(src_text)
+        top_func_names = [
+            node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        assert len(top_func_names) == len(set(top_func_names)), (
+            f"Duplicate top-level function definition found in {label}: {top_func_names}"
+        )
 
     skill_text = SKILL_PATH.read_text(encoding="utf-8")
     assert "Output Hygiene Rule" in skill_text
@@ -85,6 +93,8 @@ async def run_all_tests(parallel_fn=None):
     assert "Unresolved" in skill_text
     assert "fresh-eyes verification" in skill_text
     assert "references/architecture.md" in skill_text
+    assert "Capability-Based Execution Routing" in skill_text
+    assert "scripts/research_core.py" in skill_text
     assert len(skill_text.encode("utf-8")) < 12000, "Keep SKILL.md concise via progressive disclosure"
 
     # 2. Exhaustive input validation (including v3 args)
@@ -2083,6 +2093,316 @@ async def run_all_tests(parallel_fn=None):
     assert parsed_ag["stats"]["search_jobs"] == 5
     # Angle 3 Track A (1.3s > 1s grace) MUST have survived because Angle 3 had 0 coverage earlier.
     assert any(t["claims"] for t in parsed_ag["angles"][2]["tracks"])
+
+    # 16. Direct research_core.py Python API + stateless CLI (gate, repeatable prepare, finalize, error handling)
+    core_spec = importlib.util.spec_from_file_location("test_direct_research_core", str(CORE_PATH))
+    core_mod = importlib.util.module_from_spec(core_spec)
+    sys.modules[core_spec.name] = core_mod
+    core_spec.loader.exec_module(core_mod)
+
+    # Confirm dual_search.py bound core exports even when `__file__` is absent from ns
+    assert ns_q["_core"].__name__ == "deep_search_research_core"
+    assert "__file__" not in ns_q
+    assert ns_q["_clean_phase1_tracks"] is not None
+
+    # 16a. Direct API + CLI `gate` via stdin
+    gate_payload = {
+        "depth": "deep",
+        "grouped": [
+            {
+                "query": "widgetdb replication specs",
+                "focus": "latency and failover",
+                "tracks": [
+                    {
+                        "track": "search_primary",
+                        "search_calls": 1,
+                        "claims": [
+                            {
+                                "claim": "WidgetDB official docs report 4ms replication lag",
+                                "source_url": "https://docs.widgetdb.dev/replication?utm_source=test",
+                                "source_type": "official",
+                            },
+                            {
+                                "claim": "Spam pin post",
+                                "source_url": "https://pinterest.com/pin/12345",
+                                "source_type": "secondary",
+                            },
+                        ],
+                        "caveats": [],
+                    }
+                ],
+                "verifications": [],
+            }
+        ],
+    }
+    proc_gate = subprocess.run(
+        [sys.executable, str(CORE_PATH), "gate"],
+        input=json.dumps(gate_payload),
+        text=True,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc_gate.returncode == 0, f"gate CLI failed: {proc_gate.stderr}"
+    gate_out = json.loads(proc_gate.stdout)
+    assert gate_out["noise_dropped"] >= 1
+    assert len(gate_out["fetch_candidates"]) == 1
+    assert gate_out["fetch_candidates"][0]["url"] == "https://docs.widgetdb.dev/replication"
+    assert isinstance(gate_out["fetch_candidates"][0]["tracks"], list)
+
+    # 16b. Repeatable `prepare` snapshot (1st call triggers deep follow-up, 2nd call via --input updates registry)
+    grouped_after_p2 = gate_out["grouped"]
+    grouped_after_p2[0]["verifications"] = [
+        {
+            "url": "https://docs.widgetdb.dev/replication",
+            "status": "partial",
+            "source_type": "official",
+            "key_facts": ["Replication lag averages 4ms"],
+            "verbatim_excerpts": ["Replication lag averages 4ms under steady load."],
+            "confirmed_claims": ["WidgetDB official docs report 4ms replication lag"],
+            "discrepancies": [],
+            "cited_primary_urls": ["https://docs.widgetdb.dev/failover"],
+            "remaining_gaps": ["Missing failover recovery time target"],
+            "caveats": [],
+        }
+    ]
+    prep_in_1 = {"depth": "deep", "grouped": grouped_after_p2, "max_fetch_urls": 2}
+    proc_prep1 = subprocess.run(
+        [sys.executable, str(CORE_PATH), "prepare"],
+        input=json.dumps(prep_in_1),
+        text=True,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc_prep1.returncode == 0, f"prepare #1 failed: {proc_prep1.stderr}"
+    prep1 = json.loads(proc_prep1.stdout)
+    assert prep1["followup_assessment"]["needs_planner"] is True
+    assert prep1["rerun_prepare_after_followup"] is True
+    assert len(prep1["source_registry"]) == 1
+    assert isinstance(prep1["known_url_keys"], list)
+    assert isinstance(prep1["redirect_map"], dict)
+
+    # Merge follow-up primary fetch into grouped and rerun `prepare` via --input file
+    grouped_after_fu = prep1["grouped"]
+    grouped_after_fu[0]["verifications"].append(
+        {
+            "url": "https://docs.widgetdb.dev/failover",
+            "status": "verified",
+            "source_type": "official",
+            "key_facts": ["Automatic failover completes in under 1.2s"],
+            "verbatim_excerpts": ["Automatic failover completes in under 1.2s across AZs."],
+            "confirmed_claims": [],
+            "discrepancies": [],
+            "cited_primary_urls": [],
+            "remaining_gaps": [],
+            "caveats": [],
+        }
+    )
+    # Mark first verification complete to confirm rerun_prepare_after_followup clears cleanly
+    grouped_after_fu[0]["verifications"][0]["status"] = "verified"
+    grouped_after_fu[0]["verifications"][0]["remaining_gaps"] = []
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
+        json.dump(
+            {
+                "depth": "deep",
+                "grouped": grouped_after_fu,
+                "max_fetch_urls": 2,
+                "followup_notes": ["Fetched cited failover documentation"],
+            },
+            tf,
+        )
+        temp_prep_path = pathlib.Path(tf.name)
+    try:
+        proc_prep2 = subprocess.run(
+            [sys.executable, str(CORE_PATH), "prepare", "--input", str(temp_prep_path)],
+            text=True,
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+        )
+    finally:
+        temp_prep_path.unlink(missing_ok=True)
+    assert proc_prep2.returncode == 0, f"prepare #2 failed: {proc_prep2.stderr}"
+    prep2 = json.loads(proc_prep2.stdout)
+    assert prep2["rerun_prepare_after_followup"] is False
+    reg_urls = {e["canonical_url"] for e in prep2["source_registry"]}
+    assert reg_urls == {"https://docs.widgetdb.dev/replication", "https://docs.widgetdb.dev/failover"}
+    assert isinstance(prep2["phase3_packet"], dict)
+    pkt2_json = json.dumps(prep2["phase3_packet"])
+    assert "Automatic failover completes in under 1.2s" in pkt2_json
+    assert '"S2"' in pkt2_json
+    assert "https://docs.widgetdb.dev/failover" not in pkt2_json
+
+    # 16c. `finalize` CLI: valid LLM brief hydration + citation gate + deterministic fallback
+    fin_llm_in = {
+        "depth": "deep",
+        "grouped": prep2["grouped"],
+        "source_registry": prep2["source_registry"],
+        "known_url_keys": prep2["known_url_keys"],
+        "redirect_map": prep2["redirect_map"],
+        "runtime_caveats": prep2["runtime_caveats"],
+        "candidate_brief": {
+            "executive_summary": "WidgetDB hits 4ms lag; see https://invented.example.com/fake for more.",
+            "verified_facts": [
+                {
+                    "fact": "Automatic failover completes in under 1.2s",
+                    "angle": "widgetdb replication specs",
+                    "confidence": "high",
+                    "source_ids": ["S1", "S2"],
+                }
+            ],
+            "conflicts": [],
+            "gaps_and_caveats": [],
+        },
+    }
+    proc_fin_llm = subprocess.run(
+        [sys.executable, str(CORE_PATH), "finalize"],
+        input=json.dumps(fin_llm_in),
+        text=True,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc_fin_llm.returncode == 0, f"finalize llm failed: {proc_fin_llm.stderr}"
+    fin_llm = json.loads(proc_fin_llm.stdout)
+    assert fin_llm["stats"]["distilled"] is True
+    assert fin_llm["stats"]["distilled_mode"] == "llm"
+    assert fin_llm["stats"]["ungrounded_citations_dropped"] >= 1
+    assert "invented.example.com" not in fin_llm["brief"]["executive_summary"]
+    assert set(fin_llm["brief"]["verified_facts"][0]["sources"]) == reg_urls
+
+    # Fallback mode (candidate_brief omitted) via direct Python API
+    fin_fb = core_mod.run_finalize(
+        {
+            "depth": "deep",
+            "grouped": prep2["grouped"],
+            "source_registry": prep2["source_registry"],
+            "known_url_keys": prep2["known_url_keys"],
+            "redirect_map": prep2["redirect_map"],
+            "runtime_caveats": prep2["runtime_caveats"],
+            "distillation_error": "no synthesis llm available",
+        }
+    )
+    assert fin_fb["stats"]["distilled"] is False
+    assert fin_fb["stats"]["distilled_mode"] == "deterministic_fallback"
+    assert fin_fb["distillation_fallback"] == "no synthesis llm available"
+    assert len(fin_fb["brief"]["verified_facts"]) >= 2
+
+    # 16d. CLI error contract: malformed JSON -> non-zero exit + stderr message
+    proc_bad = subprocess.run(
+        [sys.executable, str(CORE_PATH), "gate"],
+        input="{not valid json",
+        text=True,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc_bad.returncode != 0
+    assert "research_core error:" in proc_bad.stderr
+    assert proc_bad.stdout == ""
+
+    # 16e. `prepare` max_bytes upper bound enforcement (<= MAX_PHASE3_INPUT_BYTES)
+    try:
+        core_mod.run_prepare({"depth": "standard", "grouped": grouped_after_fu, "max_bytes": 100000})
+        raise AssertionError("Expected run_prepare to reject max_bytes > MAX_PHASE3_INPUT_BYTES")
+    except ValueError:
+        pass
+    prep_bounded = core_mod.run_prepare({"depth": "standard", "grouped": grouped_after_fu, "max_bytes": 2000})
+    assert len(json.dumps(prep_bounded["phase3_packet"], ensure_ascii=False).encode("utf-8")) <= 2000
+
+    # 16f. Re-running `prepare` after follow-up re-applies track noise gate and strict_primary
+    grouped_noisy_fu = json.loads(json.dumps(grouped_after_fu))
+    grouped_noisy_fu[0]["tracks"].append(
+        {
+            "track": "followup_search",
+            "search_calls": 1,
+            "claims": [
+                {
+                    "claim": "Noisy spam follow-up claim",
+                    "source_url": "https://pinterest.com/pin/999999",
+                    "source_type": "secondary",
+                },
+                {
+                    "claim": "Unverified single-track blog opinion",
+                    "source_url": "https://medium.com/@random/widgetdb-hot-take",
+                    "source_type": "secondary",
+                },
+            ],
+            "caveats": [],
+        }
+    )
+    prep_strict = core_mod.run_prepare(
+        {"depth": "deep", "grouped": grouped_noisy_fu, "strict_primary": True, "max_fetch_urls": 2}
+    )
+    assert prep_strict["noise_dropped"] >= 2
+    strict_urls = {e["canonical_url"] for e in prep_strict["source_registry"]}
+    assert not any("pinterest.com" in u or "medium.com" in u for u in strict_urls)
+    strict_pkt_json = json.dumps(prep_strict["phase3_packet"], ensure_ascii=False)
+    assert "Noisy spam follow-up claim" not in strict_pkt_json
+    assert "Unverified single-track blog opinion" not in strict_pkt_json
+
+    # 16g. CLI UTF-8 stdout/stdin contract holds under restrictive system encoding (cp1252)
+    cp1252_env = dict(os.environ)
+    cp1252_env["PYTHONIOENCODING"] = "cp1252"
+    emoji_payload = {
+        "depth": "quick",
+        "grouped": [
+            {
+                "query": "widgetdb 🚀 延迟测试",
+                "focus": "性能",
+                "tracks": [
+                    {
+                        "track": "search_a",
+                        "search_calls": 1,
+                        "claims": [
+                            {
+                                "claim": "官方实测 🚀 延迟 4ms",
+                                "source_url": "https://docs.widgetdb.dev/perf",
+                                "source_type": "official",
+                            }
+                        ],
+                        "caveats": [],
+                    }
+                ],
+                "verifications": [],
+            }
+        ],
+    }
+    proc_utf8 = subprocess.run(
+        [sys.executable, str(CORE_PATH), "gate"],
+        input=json.dumps(emoji_payload, ensure_ascii=False).encode("utf-8"),
+        capture_output=True,
+        env=cp1252_env,
+        check=False,
+    )
+    assert proc_utf8.returncode == 0, f"cp1252 CLI failed: {proc_utf8.stderr.decode('utf-8', 'replace')}"
+    utf8_out = json.loads(proc_utf8.stdout.decode("utf-8"))
+    assert "🚀" in utf8_out["grouped"][0]["tracks"][0]["claims"][0]["claim"]
+
+    # 16h. Core/docs host-decoupling hygiene assertions
+    assert "_is_missing_self_agent_error" not in CORE_SOURCE
+    assert "grok_provider_error" not in CORE_SOURCE
+    assert "`search_web`" not in skill_text
+
+    # 16i. Synthetic `<workflow>` filename loader check (matches real run_workflow compilation)
+    synth_code = compile(SOURCE, "<workflow>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+    synth_ns = {
+        "__name__": "__main__",
+        "args": {"query": "synthetic workflow check", "depth": "quick", "core_path": str(CORE_PATH)},
+        "agent": dummy_agent,
+        "parallel": parallel_fn or _default_parallel,
+        "phase": lambda _: None,
+        "log": lambda _: None,
+    }
+    synth_stdout = io.StringIO()
+    with contextlib.redirect_stdout(synth_stdout):
+        synth_coro = eval(synth_code, synth_ns)
+        if asyncio.iscoroutine(synth_coro):
+            await synth_coro
+    synth_out = json.loads(synth_stdout.getvalue())
+    assert synth_out["depth"] == "quick"
+    assert synth_ns["_core"].__name__ == "deep_search_research_core"
 
     print("ALL REGRESSION TESTS PASSED")
 

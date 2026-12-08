@@ -1,18 +1,80 @@
-# AGY Deep Search — Internal Architecture & Guardrails
+# Deep Search — Internal Architecture & Guardrails
 
-Reference document for maintainers and debugging. Main-session callers do not
-need to load this file during routine runs; consult it when tuning
-[scripts/dual_search.py](../scripts/dual_search.py) or auditing provenance
-behavior.
+Reference document for maintainers, portable CLI callers, and debugging.
+Main-session callers do not need to load this file during routine runs; consult
+it when invoking [scripts/research_core.py](../scripts/research_core.py) CLI,
+tuning [scripts/dual_search.py](../scripts/dual_search.py), or auditing
+provenance behavior.
 
-## 1. Fail-Closed Runtime Guard
+## 0. Core / Orchestrator Split & Portable Stateless CLI
 
-`dual_search.py` checks for required worker capabilities (`agent(type_name="self")`).
-On the first missing-runtime error, it sets `runtime_unavailable_event` so
-remaining queued Phase 1 search jobs exit immediately without consuming budget,
-returns `failure_class="worker_runtime_unavailable"`, records zero successful
-search jobs, and skips Phase 2 / 2.5 / 3. Failed dispatches are never counted
-as search coverage.
+Deterministic evidence processing is decoupled from workflow orchestration:
+
+- **[scripts/research_core.py](../scripts/research_core.py)** (Python 3.8+
+  stdlib only, zero host or tool-name coupling): owns input validation,
+  three-layer authority/noise filtering, candidate selection, verification
+  normalization, `_assess_followup_gaps`, Source Registry (`S1..Sn`), `<=28KB`
+  packet compaction, confidence ceiling calibration, Citation Gate,
+  deterministic hydration, and zero-loss fallback.
+- **[scripts/dual_search.py](../scripts/dual_search.py)** (optional
+  programmable workflow accelerator): loads sibling `research_core.py` via a
+  deterministic path cascade (`args["core_path"]`/`args["skill_dir"]` ->
+  `__file__` -> `inspect.currentframe().f_code.co_filename` -> `Cwd` ->
+  standard skill directories under `WORKSPACES` / `Path.home()`) using
+  `importlib.util.spec_from_file_location` (registering `sys.modules` before
+  `exec_module`), then binds `CORE_EXPORTS`. Pass `Cwd="<SKILL_DIR>"` when the
+  workflow runner executes scripts under a synthetic `<workflow>` filename.
+
+### Stateless CLI Contract (`gate` | `prepare` | `finalize`)
+
+Invoke `python3 <SKILL_DIR>/scripts/research_core.py <cmd> [--input <path>]`
+(reads `stdin` when `--input` is omitted, writes one UTF-8 JSON object to
+`stdout`, writes errors to `stderr` with non-zero exit code). No run directory
+or persistent cross-stage state is maintained; `grouped` (list of
+`{"query", "focus", "tracks", "verifications"}`) is the single canonical
+carrier across commands:
+
+1. **`gate`**:
+   - Input: `grouped` (or `query`/`queries` + `tracks`), optional `depth`,
+     `include_domains`, `exclude_domains`, `strict_primary`, `max_fetch_urls`.
+   - Output: cleaned `grouped`, ranked `fetch_candidates` (with `tracks`
+     serialized as sorted lists), `noise_dropped`, `query_tokens`.
+2. **`prepare` (repeatable pure snapshot)**:
+   - Input: current `grouped`, optional `depth`, `include_domains`,
+     `exclude_domains`, `strict_primary`, `max_fetch_urls`, `followup_notes`,
+     `fetched_url_keys`, `max_bytes` (`512..28000`, capped at `28KB`).
+   - Output: noise-gated & verification-normalized `grouped`, `noise_dropped`,
+     `followup_assessment`, `rerun_prepare_after_followup` (`bool`), JSON-safe
+     `source_registry`, `<=28KB` `phase3_packet`, sorted `known_url_keys` list,
+     `redirect_map` (`url_key -> [canonical_key, canonical_url]`),
+     `runtime_caveats`.
+   - **Two-snapshot rule in `deep` mode**: call `prepare` once after Phase 2 to
+     inspect `followup_assessment`; after running follow-up searches/fetches and
+     merging results into `grouped`, call `prepare` a second time so
+     `source_registry`, `phase3_packet`, `known_url_keys`, and `redirect_map`
+     reflect all new evidence.
+3. **`finalize`**:
+   - Input: final `grouped`, optional `candidate_brief` (omit or pass invalid
+     shape to trigger deterministic fallback), optional `source_registry`
+     (`registry_by_id` is deterministically rebuilt internally; or rebuilt from
+     `grouped` when omitted), `known_url_keys`, `redirect_map`,
+     `runtime_caveats`, `distillation_error`, `distillation_attempts`.
+   - Output: hydrated/citation-gated `brief`, optional `distillation_fallback`,
+     and local finalize metrics (`ungrounded_citations_dropped`,
+     `confidence_downgrades`, `distilled`, `distilled_mode`,
+     `distillation_attempts`). Orchestration counters (`search_jobs`,
+     `straggler_cancelled`, `followup_tasks`, etc.) remain caller-owned.
+
+## 1. Fail-Closed Runtime Guard & Capability Degradation
+
+- In `dual_search.py`, missing `agent(type_name="self")` runtime triggers
+  `runtime_unavailable_event` immediately so queued Phase 1 jobs exit without
+  consuming budget, returning `failure_class="worker_runtime_unavailable"` with
+  zero search coverage and skipping Phase 2 / 2.5 / 3.
+- In portable runtimes, missing search tools fail closed; single-track search
+  preserves honest `track` provenance (preventing false cross-track `high`
+  confidence); missing page-fetch skips verification with explicit caveats
+  without silently altering `depth` to `"quick"`.
 
 ## 2. Three-Layer Deterministic Authority & Noise Gate
 
