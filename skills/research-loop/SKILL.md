@@ -229,18 +229,35 @@ Keep `state.md` strictly bounded so decisive evidence is never buried:
    4. Introduces no new unsupported hard assertions and deletes no still-valid
       load-bearing evidence references.
 
-## 7. Output Hygiene & Pilot Evaluation
+## 7. Output Hygiene, Layout & Pilot Evaluation
 
-- **Deliverable quality**: Deliver the final answer from `best.md` (or the
-  single-pass `low` synthesis) in the user's language in one coherent pass. Lead
-  with the bottom-line judgment, cite canonical sources or exact local check
-  conditions, and include a concise `Unresolved` / limitations section whenever
-  material conflicts, capability degradations, or unverified boundaries remain.
+- **Write for a human reader, not a machine auditor**: `state.md` is the strict
+  audit trail; the final report is written for a human making a real decision.
+  Deliver from `best.md` (or the single-pass `low` synthesis) in the user's
+  language in one coherent pass so a reader can grasp the verdict, key
+  trade-offs, and supporting evidence cleanly—never copy raw audit notes or
+  interrupt every sentence with stacked parenthetical disclaimers. Keep inline
+  citations clean and unobtrusive, and group secondary caveats into a dedicated
+  `Unresolved` / limitations section at the end. Under degraded (no-write or
+  single-threaded) execution or architecture trade-offs lacking an external
+  benchmark, do **not** compress away core failure modes or recovery mechanics
+  merely to match external doc links—preserve full analytical depth and label
+  non-empirical reasoning explicitly as analytical judgment.
+- **Readable layout (scannability rules)**:
+  - Keep the opening verdict short (2–4 lines); move supporting proofs into
+    structured sections below rather than nesting dense sub-lists under the
+    summary.
+  - Keep Markdown table cells concise (short phrases or key metrics only);
+    never cram multi-point lists or long caveats into a single table cell—put
+    detailed reasoning in short paragraphs or clean bullets beneath the table.
+  - Keep paragraphs to 2–4 lines and bullets to 1–3 lines; give sections clear
+    visual hierarchy and breathing room so the main argument reads smoothly.
 - **Output hygiene**: Default reader-facing prose must not leak internal file
-  names or workflow jargon (`state.md`, `candidate.md`, `best.md`, `Ratchet`,
-  `P0/P1`). When the user asks about the process, or when noting the `effort`
-  tier helps explain coverage and trade-offs, state it naturally in plain
-  language. Always report capability limits and unverified bounds transparently.
+  names, temporary/scratch workspace paths, raw host citation markers, or
+  workflow jargon (`state.md`, `candidate.md`, `best.md`, `Ratchet`, `P0/P1`).
+  When the user asks about the process, or when noting the `effort` tier helps
+  explain coverage and trade-offs, state it naturally in plain language. Always
+  report capability limits and unverified bounds transparently.
 - **Pilot evaluation**: To test whether higher `effort` genuinely improves
   decision quality enough to justify extra time and tokens—and before adding
   automation scripts—follow [references/evaluation.md](./references/evaluation.md).
