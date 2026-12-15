@@ -22,6 +22,7 @@ node_modules/
 *.log
 *.tmp
 scratch/
+.agents/skills/
 .env
 .env.*
 !.env.example
