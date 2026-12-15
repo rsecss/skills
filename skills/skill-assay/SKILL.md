@@ -36,7 +36,7 @@ Run the target task on a bare agent first (or extract from real runbooks, API sc
 
 ## 2. Draft Minimal, Portable Structure
 
-Store skills in a single source of truth (such as `.agents/skills/<kebab-case-name>/`) and symlink where other hosts expect them. Load [host-portability.md](./references/host-portability.md) **only** when packaging, distributing, or auditing for multiple hosts (Antigravity, Claude Code, Cursor, Codex, OpenCode, Pi).
+Store skills in a single source of truth (such as `.agents/skills/<kebab-case-name>/`, or `skills/<kebab-case-name>/` in a dedicated skills repo) and symlink where other hosts expect them. Load [host-portability.md](./references/host-portability.md) **only** when packaging, distributing, or auditing for multiple hosts (Antigravity, Claude Code, Cursor, Codex, OpenCode, Pi).
 
 Apply three-tier progressive disclosure:
 

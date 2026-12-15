@@ -1,7 +1,7 @@
 # AGENTS.md — Skills Repository Guide
 
 This repository hosts reusable, open-source-ready Agent Skills under `skills/<skill-name>/`.
-Follow these rules whenever creating, refactoring, or reviewing any skill in this repo.
+`AGENTS.md` defines this repository's always-on contract (layout, open-source hygiene, Git, and test gates). When scoping a new skill, adding or pruning rules, running isolated ablations, calibrating triggers, or auditing old skills, invoke the `skill-assay` skill (`skills/skill-assay/SKILL.md`) for the full L0/L1/L2 workflow.
 
 ## 1. Repository Layout
 
@@ -12,11 +12,12 @@ skills/
     ├── scripts/           # Optional: deterministic helper scripts (Python / Node / shell)
     ├── references/        # Optional: detailed protocol docs, schemas, troubleshooting
     ├── examples/          # Optional: sample inputs/outputs
-    ├── resources/         # Optional: templates or static assets
+    ├── assets/            # Optional: templates or static assets (or resources/)
     └── tests/             # Recommended whenever scripts/ is present
 ```
 
 - Directory name `<skill-name>` must match `name` in `SKILL.md` frontmatter (lowercase, hyphenated).
+- Always author and edit skill sources under `skills/<skill-name>/`. The root `.agents/skills/` directory is gitignored and reserved for local project-scoped symlinks/junctions into `skills/`.
 
 ## 2. Portability & Open-Source Hygiene (Hard Rules)
 
@@ -37,5 +38,5 @@ skills/
 ## 4. Verification Before Finishing Changes
 
 - Whenever a skill contains `scripts/`, run its offline test suite before concluding.
-- Include a portability hygiene check ensuring no personal paths or usernames leaked into `skills/<skill-name>/`.
+- Run static lint and portability hygiene before finishing: `python skills/skill-assay/scripts/lint_skill.py skills/<skill-name>` (use `--strict` on new or refactored skills to verify frontmatter, links, TOCs, and zero leaked personal paths or secrets).
 - Use Conventional Commits (`feat(skill-name): ...`, `fix(skill-name): ...`, `docs: ...`) when creating commits.
