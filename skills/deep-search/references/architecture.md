@@ -6,6 +6,17 @@ it when invoking [scripts/research_core.py](../scripts/research_core.py) CLI,
 tuning [scripts/dual_search.py](../scripts/dual_search.py), or auditing
 provenance behavior.
 
+## Contents
+
+- [0. Core / Orchestrator Split & Portable Stateless CLI](#0-core--orchestrator-split--portable-stateless-cli)
+- [1. Fail-Closed Runtime Guard & Capability Degradation](#1-fail-closed-runtime-guard--capability-degradation)
+- [2. Three-Layer Deterministic Authority & Noise Gate](#2-three-layer-deterministic-authority--noise-gate)
+- [3. Adaptive Concurrency & Straggler Stall Guard](#3-adaptive-concurrency--straggler-stall-guard)
+- [4. Phase 2 Verification Contract & Canonical URL Hygiene](#4-phase-2-verification-contract--canonical-url-hygiene)
+- [5. Phase 2.5 Zero-Cost Pre-Gate & Recovery Fetch Linkage](#5-phase-25-zero-cost-pre-gate--recovery-fetch-linkage)
+- [6. Phase 3 Source Registry, Citation Gate & Zero-Loss Fallback](#6-phase-3-source-registry-citation-gate--zero-loss-fallback)
+- [7. Failure Accounting & Prompt-Injection Isolation](#7-failure-accounting--prompt-injection-isolation)
+
 ## 0. Core / Orchestrator Split & Portable Stateless CLI
 
 Deterministic evidence processing is decoupled from workflow orchestration:

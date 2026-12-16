@@ -4,6 +4,15 @@ This reference documents the empirically verified behavior of local Codex CLI
 and Windows Codex Desktop sessions (`codex-cli 0.171.x` / `0.172.x`) and the
 `codex-bridge` v2.1 runtime contract.
 
+## Contents
+
+- [0. Current Implementation Phase & Contract (v2.1 Phase 1)](#0-current-implementation-phase--contract-v21-phase-1)
+- [1. Binary Resolution (Version-Independent)](#1-binary-resolution-version-independent)
+- [2. Mode Routing Matrix](#2-mode-routing-matrix)
+- [3. Session Storage & Verified Rollout JSONL Schema](#3-session-storage--verified-rollout-jsonl-schema)
+- [4. Known Pitfalls & Mitigations](#4-known-pitfalls--mitigations)
+- [5. Raw PowerShell 5.1 Fallback (No Python)](#5-raw-powershell-51-fallback-no-python)
+
 ## 0. Current Implementation Phase & Contract (v2.1 Phase 1)
 
 - **Implemented in Phase 1**:

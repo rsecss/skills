@@ -4,6 +4,14 @@ Lightweight offline procedure for checking whether `research-loop` (and higher
 `effort` tiers) actually deliver better judgment per token/minute than a direct
 single-shot answer.
 
+## Contents
+
+- [1. Epistemic Scope](#1-epistemic-scope)
+- [2. Pre-Committed Setup (Before Running Any Arm)](#2-pre-committed-setup-before-running-any-arm)
+- [3. Anonymous Comparison Procedure](#3-anonymous-comparison-procedure)
+- [4. Disaggregated Scorecard](#4-disaggregated-scorecard)
+- [5. Evolution Gates (Evidence-Driven Tracks)](#5-evolution-gates-evidence-driven-tracks)
+
 ## 1. Epistemic Scope
 
 Running **3–5 real personal tasks** is a practical **mechanism-screening pilot**
