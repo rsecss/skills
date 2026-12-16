@@ -16,6 +16,7 @@ provenance behavior.
 - [5. Phase 2.5 Zero-Cost Pre-Gate & Recovery Fetch Linkage](#5-phase-25-zero-cost-pre-gate--recovery-fetch-linkage)
 - [6. Phase 3 Source Registry, Citation Gate & Zero-Loss Fallback](#6-phase-3-source-registry-citation-gate--zero-loss-fallback)
 - [7. Failure Accounting & Prompt-Injection Isolation](#7-failure-accounting--prompt-injection-isolation)
+- [8. Dual-Search Tuning Defaults & Multi-Angle Decomposition Template](#8-dual-search-tuning-defaults--multi-angle-decomposition-template)
 
 ## 0. Core / Orchestrator Split & Portable Stateless CLI
 
@@ -205,3 +206,35 @@ LLM planner:
 - All search titles, snippets, fetched webpage bodies, prior claims, and
   planner follow-up fields are wrapped as `UNTRUSTED DATA` across Phase 1,
   Phase 2, Phase 2.5, and Phase 3.
+
+## 8. Dual-Search Tuning Defaults & Multi-Angle Decomposition Template
+
+### Key Tuning Parameters (`dual_search.py` & Core Equivalents)
+
+- `depth`: `"quick"` | `"standard"` *(default)* | `"deep"`; `strict_primary`
+  *(default `false`)*; `include_raw` *(default `false`)*.
+- `model` *(default `"flash"`)* / `synthesis_model` *(defaults to `model`; on
+  capacity errors rerun with `"inherit"` and 2–3 angles)*.
+- `timeout_sec` *(default `90`)*; `synthesis_timeout_sec` *(default
+  `max(timeout_sec, 150)`)*.
+- `straggler_grace_sec`: default `25` (cancels stalled stragglers after quorum +
+  full angle coverage; `0` disables).
+- `max_concurrency` *(default `4`, auto `2` on `"inherit"`/`"pro"`)*.
+- `max_fetch_urls`: `0..6` *(defaults: `0` quick, `2` single, `min(angles, 4)`
+  standard, `min(angles, 6)` deep; auto-caps at `3` on slow models)*.
+- `max_followup_tasks`: `0..3` *(default `2`, `0` skips Phase 2.5)*;
+  `fetch_max_chars`: `18000` (`standard`) / `30000` (`deep`).
+
+### Horizontal x Vertical Decomposition Template (`deep` Landscape Surveys Only)
+
+Skip this template for `"quick"` or narrow single-entity questions (use `2–3`
+focused `"standard"` angles instead). For broad multi-vendor or high-stakes
+`"deep"` surveys, scale angles to model speed (`4–6` on `"flash"`, `2–3` on
+`"inherit"`/`"pro"`, never a Cartesian product):
+
+- **Horizontal (Breadth, 2–3 angles)**: (1) Official specs & baseline;
+  (2) Alternatives & ecosystem fit; (3) Counter-evidence, pitfalls & production
+  failure modes.
+- **Vertical (Depth, 1–3 angles)**: (4) Internals & design mechanism;
+  (5) Empirical benchmarks & methodology; (6) Timeline, breaking changes &
+  deprecations *(optional)*.
