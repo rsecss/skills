@@ -1,13 +1,11 @@
 ---
 name: deep-search
 description: >-
-  Host-agnostic, capability-degrading Tier 3 deep web research (quick |
-  standard | deep): orient-first scoping, multi-track search, three-layer
-  deterministic authority/noise gate, primary-source verification with
-  canonical URL resolution, zero-cost pre-gated bounded 2nd hop, and
-  Source-Registry thin synthesis with confidence calibration and zero-loss
-  fallback. Runs scripts/research_core.py (API + stateless CLI) on Python 3.8+
-  and accelerates via scripts/dual_search.py when async worker workflows exist.
+  Conduct multi-angle deep web research with primary-source verification and
+  noise filtering to produce cited briefs (Tier 3). Use for broad landscape
+  surveys, conflicting public claims, or tracing primary docs and pitfalls
+  across web sources. Do not use for routine single-angle lookups, single-URL
+  reads, or specific library API docs.
 license: MIT
 compatibility: >-
   Host-agnostic: Python 3.8+ stdlib for scripts/research_core.py (or inline

@@ -2,12 +2,10 @@
 name: research-loop
 description: >-
   Use for bounded, evidence-driven research when a question needs comparing
-  meaningful alternatives, checking counterevidence, validating important
-  claims, or making a sourced decision—for example, technical choices, paper or
-  benchmark analysis, and architecture trade-offs. Do not use for simple fact
-  lookups or retrieval-only requests for a one-off search or source summary. Use
-  only the search, fetch, file, and local verification capabilities available in
-  the current environment; state material limitations.
+  meaningful alternatives, checking counterevidence, validating claims, or
+  making a sourced decision—such as technical choices, benchmark or paper
+  critiques, and architecture trade-offs. Do not use for simple fact lookups or
+  retrieval-only web surveys and source summaries.
 license: MIT
 compatibility: >-
   Host-agnostic protocol with zero external runtime dependencies or
