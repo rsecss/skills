@@ -195,8 +195,9 @@ Keep `state.md` strictly bounded so decisive evidence is never buried:
 ## 6. Execution Loop & Ratchet Promotion Gate
 
 1. **Frame**: Define scope, pre-committed criteria, task-level `P0`/`P1`,
-   distinct hypotheses, and 1–2 Steering Moves. (For `low`, skip files and go
-   straight to single-pass verification and answer.)
+   distinct hypotheses, and 1–2 Steering Moves. (For `low`, write the 1-line
+   falsification check, run single-pass verification, and answer directly—
+   skipping Steps 2–6, workspace files, Critic, and Ratchet.)
 2. **Initial Gather / Verify**: Populate `state.md` via Evidence Worker and/or
    Local Verifier, prioritizing load-bearing claims and counterevidence.
 3. **Draft**: Write `candidate.md` grounded strictly in `state.md`. Initialize
