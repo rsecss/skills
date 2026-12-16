@@ -39,7 +39,12 @@ Deterministic evidence processing is decoupled from workflow orchestration:
 
 ### Stateless CLI Contract (`gate` | `prepare` | `finalize`)
 
-Invoke `python3 <SKILL_DIR>/scripts/research_core.py <cmd> [--input <path>]`
+Intended for **multi-worker `deep` pipelines** aggregating structured JSON
+tracks (single-agent runtimes and focused `standard` questions without the
+workflow script should use the lightweight inline verification & canonical-URL
+checklist in [SKILL.md](../SKILL.md) instead of hand-serializing multi-stage
+JSON). Invoke
+`python3 <SKILL_DIR>/scripts/research_core.py <cmd> [--input <path>]`
 (reads `stdin` when `--input` is omitted, writes one UTF-8 JSON object to
 `stdout`, writes errors to `stderr` with non-zero exit code). No run directory
 or persistent cross-stage state is maintained; `grouped` (list of

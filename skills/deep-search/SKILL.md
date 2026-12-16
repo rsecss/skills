@@ -36,17 +36,20 @@ Inspect the **actual tools available** and route along three orthogonal axes
      search tracks are available (single-search-tool runtimes must stay on a
      single-track path below). Treat `failure_class="worker_runtime_unavailable"`
      as zero coverage and fall back to the next tier.
-   - **Multi-worker spawning + Python**: fan out isolated workers producing
-     structured JSON tracks, then pass normalized JSON through
+   - **Multi-worker spawning + Python (for broad `deep` fan-out)**: when running
+     a multi-angle `deep` survey across isolated workers producing structured
+     JSON tracks, pass normalized JSON through
      [scripts/research_core.py](./scripts/research_core.py) (`gate` ->
-     `prepare` -> `finalize`).
-   - **Single agent (with or without Python)**: run bounded direct searches and
-     fetches (`2–3` angles, `<=3` primary fetches) using the **inline
-     verification & hygiene checklist** (orient-first, drop SEO/mirror/proxy
-     noise, strip tracking params like `utm_*`, verify primary pages if fetch
-     exists, cap confidence when unverified, never invent URLs). Do **not**
-     hand-serialize multi-stage JSON payloads through `scripts/research_core.py`
-     from a single-agent loop, and never claim deterministic script checks ran.
+     `prepare` -> `finalize`). For focused `standard` questions, stay on the
+     lightweight path below even if subagent spawning exists.
+   - **Single agent (or focused `standard` without workflow script)**: run
+     bounded direct searches and fetches (`2–3` angles, `<=3` primary fetches)
+     using the **inline verification & hygiene checklist** (orient-first, drop
+     SEO/mirror/proxy noise, strip tracking params like `utm_*`, verify primary
+     pages if fetch exists, cap confidence when unverified, never invent URLs).
+     Do **not** hand-serialize multi-stage JSON payloads through
+     `scripts/research_core.py` from a single-agent loop, and never claim
+     deterministic script checks ran.
 
 ## Scope & Output Hygiene Boundaries
 
@@ -115,11 +118,13 @@ Pick the **lowest** tier and fewest angles that satisfy the accuracy bar:
      `include_domains`, `exclude_domains`, `strict_primary`, `model` (default
      `"flash"`; on capacity errors rerun with `"inherit"` and 2–3 angles),
      `max_fetch_urls`, `max_followup_tasks`, `straggler_grace_sec`.
-   - **Multi-worker + Python CLI path**: run workers, then invoke
+   - **Multi-worker + Python CLI path (broad `deep` fan-out)**: run workers,
+     then invoke
      `python3 <SKILL_DIR>/scripts/research_core.py <gate|prepare|finalize>`
      (see [references/architecture.md](./references/architecture.md)).
-   - **Single-agent path**: run `2–3` focused searches + `<=3` primary fetches
-     directly and apply the inline verification & canonical-URL hygiene rules.
+   - **Single-agent or focused `standard` path**: run `2–3` focused searches +
+     `<=3` primary fetches directly and apply the inline verification &
+     canonical-URL hygiene rules.
 3. **Inspect output once**: read the returned `brief` (`executive_summary`,
    `verified_facts`, `conflicts`, `gaps_and_caveats`, `top_sources`) and `stats`
    (in `quick`, read cleaned `tracks`). Never double-read both the step output
