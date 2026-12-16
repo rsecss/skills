@@ -93,6 +93,13 @@ Choose a script-enforced `--preset`:
 <BRIDGE_BIN> send --thread <SESSION_ID> --preset review --message-file <MSG_FILE> --result-file <RES_FILE>
 ```
 
+`--preset` and `--sandbox` apply only to `exec` turns and fail closed if routed
+through `codex queue` (active Desktop/daemon consumer or `active_writer_lock`
+fallback), because `codex queue` inherits the consumer session's own sandbox.
+Omit `--preset`/`--sandbox` when intentionally queueing into an active
+Desktop/daemon session, or use `start --preset review` for a fresh read-only
+thread.
+
 Optional overrides: `--model <MODEL>`, `--mode auto|exec|queue`,
 `--sandbox read-only|workspace-write|danger-full-access`, `--max-runtime <SEC>`,
 `--idle-timeout <SEC>`.

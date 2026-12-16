@@ -146,6 +146,12 @@ Key JSONL record shapes:
 
 ## 5. Raw PowerShell 5.1 Fallback (No Python)
 
+Use this single-invocation synchronous script only as a no-Python emergency
+fallback: the bounded in-script rollout wait is not agent-level polling (never
+split it into repeated agent tool-call polling loops or timers). For
+fire-and-forget queueing into an open Desktop session, stop after `codex queue`
+and omit the wait block.
+
 ```powershell
 [Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)

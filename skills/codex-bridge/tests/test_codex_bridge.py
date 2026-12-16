@@ -599,6 +599,77 @@ class CodexBridgePhase1Tests(unittest.TestCase):
         self.assertEqual(list_blank.returncode, 1)
         self.assertIn("non-empty", list_blank.stderr)
 
+    def test_queue_routing_rejects_preset_and_sandbox_fail_closed(self) -> None:
+        sid = "11111111-2222-3333-4444-555555555555"
+        fake_resolved = {
+            "session_id": sid,
+            "thread_name": "active-session",
+            "rollout_path": None,
+            "parsed": None,
+        }
+        base_args = {
+            "thread": sid,
+            "message": "check this",
+            "message_file": None,
+            "stdin": False,
+            "model": None,
+            "resume": False,
+            "no_wait": True,
+            "allow_aborted": False,
+            "prefer": "auto",
+            "max_runtime": 60.0,
+            "timeout": None,
+            "idle_timeout": 30.0,
+            "stall_warn_sec": 10.0,
+            "heartbeat_interval": 5.0,
+            "poll_interval": 1.0,
+            "result_file": str(self.res_file),
+            "json": True,
+        }
+
+        cases = [
+            ("explicit_queue_preset", "queue", "review", None, {"desktop_running": False, "daemon_running": False}, None),
+            ("auto_desktop_preset", "auto", "review", None, {"desktop_running": True, "daemon_running": False}, None),
+            ("auto_daemon_sandbox", "auto", None, "read-only", {"desktop_running": False, "daemon_running": True}, None),
+            (
+                "auto_lock_fallback_preset",
+                "auto",
+                "review",
+                None,
+                {"desktop_running": False, "daemon_running": False},
+                {"status": "active_writer_lock", "session_id": sid, "job_object": True},
+            ),
+        ]
+
+        for label, mode, preset, sandbox, consumers, exec_res in cases:
+            ns = cb.argparse.Namespace(**base_args, mode=mode, preset=preset, sandbox=sandbox)
+            with mock.patch.object(cb, "locate_codex_binary", return_value={"cmd": ["codex"]}), mock.patch.object(
+                cb, "get_codex_home", return_value=self.tmp_path
+            ), mock.patch.object(cb, "resolve_thread", return_value=fake_resolved), mock.patch.object(
+                cb, "detect_runtime_consumers", return_value=consumers
+            ), mock.patch.object(
+                cb, "_send_via_exec_resume", return_value=exec_res or {"status": "completed"}
+            ), mock.patch.object(
+                cb, "_send_via_queue"
+            ) as mock_queue:
+                with self.assertRaises(RuntimeError, msg=label) as ctx:
+                    cb.cmd_send(ns)
+                self.assertIn("cannot override", str(ctx.exception))
+                mock_queue.assert_not_called()
+
+        # Omitting --preset and --sandbox allows queue routing cleanly.
+        ns_ok = cb.argparse.Namespace(**base_args, mode="auto", preset=None, sandbox=None)
+        with mock.patch.object(cb, "locate_codex_binary", return_value={"cmd": ["codex"]}), mock.patch.object(
+            cb, "get_codex_home", return_value=self.tmp_path
+        ), mock.patch.object(cb, "resolve_thread", return_value=fake_resolved), mock.patch.object(
+            cb, "detect_runtime_consumers", return_value={"desktop_running": True, "daemon_running": False}
+        ), mock.patch.object(
+            cb, "_send_via_queue", return_value={"status": "queued", "session_id": sid, "job_object": True}
+        ) as mock_queue, mock.patch("builtins.print"):
+            rc = cb.cmd_send(ns_ok)
+        self.assertEqual(rc, 0)
+        mock_queue.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

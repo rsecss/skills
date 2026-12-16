@@ -1019,6 +1019,24 @@ def _resolve_effective_sandbox(preset: str | None, sandbox: str | None) -> str |
     return sandbox
 
 
+def _ensure_queue_sandbox_safe(
+    sandbox: str | None, preset: str | None, route_reason: str
+) -> None:
+    if sandbox is None:
+        return
+    flag_desc = (
+        f"--preset {preset!r} (sandbox {sandbox!r})"
+        if preset
+        else f"--sandbox {sandbox!r}"
+    )
+    raise RuntimeError(
+        f"Cannot enforce {flag_desc} when routing via `codex queue` ({route_reason}): "
+        "`codex queue` inherits the active consumer session's sandbox and cannot override it. "
+        "Omit --preset/--sandbox to accept the active session's permissions, or use "
+        "`--mode exec` on an unlocked session (or `start --preset review` for a fresh read-only thread)."
+    )
+
+
 def _resolve_max_runtime(args: argparse.Namespace) -> float:
     legacy_timeout = getattr(args, "timeout", None)
     if legacy_timeout is not None:
@@ -1940,6 +1958,7 @@ def cmd_send(args: argparse.Namespace) -> int:
             session_cwd=session_cwd,
         )
     elif mode == "queue":
+        _ensure_queue_sandbox_safe(sandbox, args.preset, "mode=queue")
         consumers = detect_runtime_consumers(info["cmd"])
         result = _send_via_queue(
             codex_cmd=info["cmd"],
@@ -1958,6 +1977,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         consumers = detect_runtime_consumers(info["cmd"])
         # Phase 1 keeps existing auto consumer check (Phase 2 upgrades to exec-originator Exec-First).
         if consumers["desktop_running"]:
+            _ensure_queue_sandbox_safe(sandbox, args.preset, "active Codex Desktop consumer")
             result = _send_via_queue(
                 codex_cmd=info["cmd"],
                 session_id=session_id,
@@ -1972,6 +1992,7 @@ def cmd_send(args: argparse.Namespace) -> int:
                 poll_interval_sec=args.poll_interval,
             )
         elif consumers["daemon_running"]:
+            _ensure_queue_sandbox_safe(sandbox, args.preset, "active Codex daemon consumer")
             result = _send_via_queue(
                 codex_cmd=info["cmd"],
                 session_id=session_id,
@@ -2001,6 +2022,7 @@ def cmd_send(args: argparse.Namespace) -> int:
                 session_cwd=session_cwd,
             )
             if result.get("status") == "active_writer_lock":
+                _ensure_queue_sandbox_safe(sandbox, args.preset, "exec fallback after active_writer_lock")
                 result = _send_via_queue(
                     codex_cmd=info["cmd"],
                     session_id=session_id,
@@ -2148,12 +2170,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--stdin", action="store_true")
     p_send.add_argument("--mode", choices=["auto", "queue", "exec"], default="auto")
     p_send.add_argument("--model", type=str, default=None, help="Optional model override for exec resume mode.")
-    p_send.add_argument("--preset", choices=sorted(PRESET_SANDBOX_MAP.keys()), default=None)
+    p_send.add_argument(
+        "--preset",
+        choices=sorted(PRESET_SANDBOX_MAP.keys()),
+        default=None,
+        help="Optional sandbox preset for exec resume mode (rejected on queue routing).",
+    )
     p_send.add_argument(
         "--sandbox",
         choices=["read-only", "workspace-write", "danger-full-access"],
         default=None,
-        help="Optional sandbox override on exec resume via `-c sandbox_mode=...`.",
+        help="Optional sandbox override on exec resume via `-c sandbox_mode=...` (rejected on queue routing).",
     )
     p_send.add_argument("--resume", action="store_true", help="Pass --resume to `codex queue` (for daemon/remote).")
     p_send.add_argument("--no-wait", action="store_true", help="Return immediately after queueing without polling.")
