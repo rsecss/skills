@@ -133,8 +133,8 @@ Run this audit before scoring outputs; an invalid run invalidates the ablation:
 
 ## 6. Four-Bucket Trigger Set and Sibling-Hijacking Check
 
-Store realistic prompts in `evals/triggers.csv` (or `evals/triggers.md`) and split **60% train / 40% validation**. Scale set size to catalog risk:
-- **Personal / small catalog (<=10 skills):** **8-12 prompts** (2-3 per bucket).
+Store realistic prompts in `evals/triggers.csv` (or `evals/triggers.md`) using a **stratified ~60% train / 40% validation** split so every trigger bucket has at least **1 validation prompt**:
+- **Personal / small catalog (<=10 skills):** **10-12 prompts** (2-3 per bucket, with >=1 validation prompt in each of the 4 buckets). If any bucket lacks a validation example, mark it unvalidated rather than claiming the full trigger gate passed.
 - **Shared / high-collision catalog (>10 skills):** **16-24 prompts** plus full-catalog sibling-hijacking validation.
 
 Include typos, file paths, casual phrasing, and backstory rather than sterile keywords:
