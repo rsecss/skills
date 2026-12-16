@@ -108,8 +108,9 @@ Applied after Phase 1 (and again after Phase 2.5 follow-up searches):
      `secondary` so they cannot spoof primary sources or steal Phase 2 fetch
      slots.
 3. **Layer 3 — Objective primary boost**:
-   - Prioritizes institutional, academic, advisory, documentation subdomain
-     (`docs.*`), and query-matched first-party domains/repos.
+   - Prioritizes institutional, academic, advisory, and query-matched
+     documentation subdomains (`docs.*`) or first-party domains/repos (unmatched
+     `docs.*` prefixes cannot bypass Layer 2 SEO demotion or claim boost=2).
 
 ## 3. Adaptive Concurrency & Straggler Stall Guard
 

@@ -33,8 +33,11 @@ Inspect the **actual tools available** and route along three orthogonal axes
    excerpts; unavailable -> skip verification, lower confidence, and mark
    unverified (do **not** silently rewrite `depth` to `"quick"`).
 3. **Orchestration & Python**:
-   - **Programmable async workflow (`agent` + `parallel`)**: run
-     [scripts/dual_search.py](./scripts/dual_search.py). On
+   - **Programmable async workflow (`agent` + `parallel`) with dual search tools**:
+     run [scripts/dual_search.py](./scripts/dual_search.py) **only** when both
+     configured search tracks are available (single-search-tool environments
+     must use the single-track `research_core.py` path below rather than
+     spawning failing dual-track jobs). On
      `failure_class="worker_runtime_unavailable"`, do not treat as partial
      coverage; fall back to the next tier below.
    - **Worker spawning + Python**: fan out isolated workers and pass normalized

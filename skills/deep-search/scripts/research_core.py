@@ -1089,7 +1089,7 @@ def _classify_source_authority(host, path, claimed_source_type, query_tokens=Non
             "demotion_reason": "community_platform" if claimed != "secondary" else None,
         }
 
-    # Layer 3: Official documentation subdomains and query-matched first-party domains.
+    # Layer 3: Query-matched first-party domains and official documentation subdomains.
     is_docs_subdomain = (
         h != "docs.google.com"
         and not _host_matches_domains(h, LOW_SIGNAL_DOMAINS)
@@ -1102,18 +1102,8 @@ def _classify_source_authority(host, path, claimed_source_type, query_tokens=Non
         and not _host_matches_domains(h, LOW_SIGNAL_DOMAINS)
     )
 
-    if is_docs_subdomain:
-        tier = f"primary_{claimed}" if claimed in ("official", "paper", "repo") else "secondary"
-        return {
-            "source_type": claimed,
-            "authority_tier": tier,
-            "authority_boost": 2,
-            "is_seo_like": False,
-            "is_primary": claimed in ("official", "paper", "repo"),
-            "demotion_reason": None,
-        }
-
-    # Layer 2: AI-SEO comparison / course / listicle demotion on non-official, non-query-matched hosts.
+    # Layer 2: AI-SEO comparison / course / listicle demotion on non-query-matched hosts
+    # (unmatched `docs.*` prefixes cannot bypass SEO demotion).
     if not is_query_matched_domain and _matches_seo_pattern(h, p):
         return {
             "source_type": "secondary",
@@ -1124,14 +1114,25 @@ def _classify_source_authority(host, path, claimed_source_type, query_tokens=Non
             "demotion_reason": "seo_comparison_heuristic",
         }
 
-    boost = 1 if (is_query_matched_domain and claimed in ("official", "paper", "repo")) else 0
-    tier = f"primary_{claimed}" if claimed in ("official", "paper", "repo") else "secondary"
+    is_primary_claimed = claimed in ("official", "paper", "repo")
+    if is_docs_subdomain and is_query_matched_domain and is_primary_claimed:
+        return {
+            "source_type": claimed,
+            "authority_tier": f"primary_{claimed}",
+            "authority_boost": 2,
+            "is_seo_like": False,
+            "is_primary": True,
+            "demotion_reason": None,
+        }
+
+    boost = 1 if (is_query_matched_domain and is_primary_claimed) else 0
+    tier = f"primary_{claimed}" if is_primary_claimed else "secondary"
     return {
         "source_type": claimed,
         "authority_tier": tier,
         "authority_boost": boost,
         "is_seo_like": False,
-        "is_primary": claimed in ("official", "paper", "repo"),
+        "is_primary": is_primary_claimed,
         "demotion_reason": None,
     }
 
@@ -2796,8 +2797,11 @@ def _normalize_grouped_input(payload):
     raw_verifs = payload.get("verifications")
     if len(angles) > 1 and (raw_tracks is not None or raw_verifs is not None):
         raise ValueError("Provide `grouped` when supplying tracks or verifications for multiple angles")
-    tracks_list = copy.deepcopy(raw_tracks) if isinstance(raw_tracks, list) else []
-    verifs_list = copy.deepcopy(raw_verifs) if isinstance(raw_verifs, list) else []
+    for field, value in (("tracks", raw_tracks), ("verifications", raw_verifs)):
+        if value is not None and not isinstance(value, list):
+            raise ValueError(f"`{field}` must be a list")
+    tracks_list = copy.deepcopy(raw_tracks) if raw_tracks is not None else []
+    verifs_list = copy.deepcopy(raw_verifs) if raw_verifs is not None else []
     return [
         {
             "query": a["query"],

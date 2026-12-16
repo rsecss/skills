@@ -2404,6 +2404,41 @@ async def run_all_tests(parallel_fn=None):
     assert synth_out["depth"] == "quick"
     assert synth_ns["_core"].__name__ == "deep_search_research_core"
 
+    # 16j. DS-01: Unmatched `docs.*` subdomains cannot bypass SEO demotion or claim boost=2;
+    # secondary claims on `docs.*` never receive authority_boost.
+    vllm_tokens = frozenset({"vllm", "architecture", "comparison"})
+    seo_docs = core_mod._classify_source_authority(
+        "docs.evil.example", "/vllm-vs-sglang-comparison", "official", query_tokens=vllm_tokens
+    )
+    assert seo_docs["authority_tier"] == "seo_secondary"
+    assert seo_docs["is_primary"] is False
+    assert seo_docs["authority_boost"] == 0
+
+    unmatched_docs = core_mod._classify_source_authority(
+        "docs.evil.example", "/spec", "official", query_tokens=vllm_tokens
+    )
+    assert unmatched_docs["authority_boost"] == 0
+
+    matched_docs = core_mod._classify_source_authority(
+        "docs.vllm.ai", "/en/latest/compare", "official", query_tokens=vllm_tokens
+    )
+    assert matched_docs["authority_tier"] == "primary_official"
+    assert matched_docs["authority_boost"] == 2
+
+    sec_docs = core_mod._classify_source_authority(
+        "docs.vllm.ai", "/community-notes", "secondary", query_tokens=vllm_tokens
+    )
+    assert sec_docs["authority_tier"] == "secondary"
+    assert sec_docs["authority_boost"] == 0
+
+    # 16k. DS-03: Single-query `tracks` and `verifications` reject non-list inputs fail-fast.
+    for bad_field, bad_val in (("tracks", {"track": "a", "claims": []}), ("verifications", {"url": "https://docs.vllm.ai/a"})):
+        try:
+            core_mod.run_gate({"query": "vllm", bad_field: bad_val})
+            raise AssertionError(f"Expected run_gate to reject non-list `{bad_field}`")
+        except ValueError as exc:
+            assert f"`{bad_field}` must be a list" in str(exc)
+
     print("ALL REGRESSION TESTS PASSED")
 
 
