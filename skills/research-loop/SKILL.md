@@ -68,10 +68,17 @@ Use channels only when needed—never as mandatory roles every round:
 
 1. **Evidence Retrieval**: Prefer primary sources (specs, papers, advisories,
    commits, official docs) via native search/fetch or an isolated read-only
-   worker. Strip `#` fragments and tracking params (`utm_*`, `fbclid`, `gclid`)
-   to canonical URLs and reject redirect proxies or unofficial mirrors. If
-   full-page fetch is unavailable, mark rows `partial` (snippet-level); if
-   offline, state explicitly that no live external verification occurred.
+   worker. For broad multi-vendor or multi-specification comparisons on
+   `medium`/`high`, an installed companion multi-angle web-research skill (e.g.,
+   `deep-search` on its lightweight `standard` retrieval path) may serve as the
+   Step 2 retrieval channel—keeping total searches, primary fetches, and any
+   post-Critic follow-up within the active `effort` ceiling and normalizing all
+   findings into the Evidence Table (do not default to multi-worker fan-out
+   unless explicitly needed). Strip `#` fragments and tracking params (`utm_*`,
+   `fbclid`, `gclid`) to canonical URLs and reject redirect proxies, unofficial
+   mirrors, or third-party forks. If full-page fetch is unavailable, mark rows
+   `partial` (snippet-level); if offline, state explicitly that no live external
+   verification occurred.
 2. **Critic Audit (`medium` / `high` only)**:
    - **`medium` default**: Run a **same-session defect-only cold-read** against
      the Evidence Table, draft, and pre-committed criteria—explicitly checking
@@ -81,8 +88,11 @@ Use channels only when needed—never as mandatory roles every round:
    - **`high` (or explicit independent audit)**: Spawn **1** isolated read-only
      subagent with zero generation history, fed **only** compact state, draft,
      and criteria—**zero web searches**, capped at **`<= 5` `P0`/`P1` items**
-     and **`<= 400` words** (never a full prose rewrite).
-   - **Defect format**: `severity | location/claim | why decision-changing | evidence or missing evidence | targeted check` (or `No P0/P1 found` + any open decision-changing gaps).
+     and **`<= 400` words** (never a full prose rewrite). When a second model
+     is explicitly requested by the user for a high-stakes logic audit, apply
+     the same read-only/zero-search cap and keep evidence-table traceability
+     under main-session control.
+   - **Defect format**: `severity | location/claim | why decision-changing | evidence or missing evidence | targeted check` (or `No P0/P1 found` + any open decision-changing gaps). For unresolved `partial` sub-numbers after follow-up, prefer pruning or qualitative scoping over littering prose with inline retrieval-process disclaimers.
 3. **Local Verifier (empirical / computational checks)**: Use **only** when a
    concrete read-only inspection or small reproducible check (e.g., arithmetic,
    minimal counterexample, local config/diff) can change the conclusion. Record
@@ -163,7 +173,8 @@ duplication:
   implementation dumps, or unverified chart guesses—preserve full depth on core
   failure modes and label analytical judgment explicitly.
 - **Output hygiene**: Never leak internal filenames, scratch paths, raw host
-  citation markers, tracking/redirect URLs (`utm_*`, grounding proxies), or
+  citation markers, tracking/redirect URLs (`utm_*`, grounding proxies),
+  retrieval-process chatter (e.g., "snippet-only", "PDF not downloaded"), or
   workflow jargon (`state.md`, `candidate.md`, `best.md`, `Ratchet`, `P0/P1`).
   Report capability limits and unverified bounds transparently in plain
   language.
