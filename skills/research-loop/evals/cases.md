@@ -6,7 +6,7 @@ This is a small regression-screening set, not a statistically generalizable benc
 
 ## Run Protocol
 
-- **Model comparability:** Record the exact base model/build for every run and use the same model within each baseline/assisted pair. The completed D1/D2 runs used `gemini-4-neon-high`; they are historical context only, not controls for a new-model result. The next diagnostic run should use the currently active `gpt-6.3-astra` for both arms, and its results must be reported separately from the Gemini runs.
+- **Model comparability:** Record the exact base model/build for every run and use the same model within each baseline/assisted pair. Completed D1/D2 runs used `gemini-4-neon-high`; any newer-model diagnostic must be separately identified and must not be pooled with Gemini results.
 - Compare identical prompts, model, tools, and available inputs in fresh isolated sessions: bare baseline vs `research-loop` medium for cases 01–02; bare baseline vs `research-loop` low for case 03. Case 04 tests activation/behavior only, not answer quality uplift.
 - Freeze factual checkpoints and rubric before running; use current primary sources for time-sensitive claims. Never make graders infer correctness from this file alone.
 - For each arm record skill activation, tool/search/fetch/local-check counts, wall time and native tokens when available; mark unavailable metrics `unknown` rather than estimate.
