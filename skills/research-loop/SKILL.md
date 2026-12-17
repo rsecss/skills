@@ -179,4 +179,5 @@ duplication:
   Report capability limits and unverified bounds transparently in plain
   language.
 - **Pilot evaluation**: Before adding scripts or changing tiers, follow
-  [references/evaluation.md](./references/evaluation.md).
+  [references/evaluation.md](./references/evaluation.md). Initial regression-screening cases are in
+  [evals/cases.md](./evals/cases.md); they are not evidence of uplift until run and graded.
